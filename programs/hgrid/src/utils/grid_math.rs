@@ -12,7 +12,13 @@ use crate::{
 
 pub type MathResult<T> = core::result::Result<T, HgridError>;
 
-pub fn validate_params(levels: u16, lower: u64, step: u64, size: u64, start: u16) -> MathResult<()> {
+pub fn validate_params(
+    levels: u16,
+    lower: u64,
+    step: u64,
+    size: u64,
+    start: u16,
+) -> MathResult<()> {
     let top = (levels as u64)
         .checked_mul(step)
         .and_then(|span| span.checked_add(lower));
@@ -86,7 +92,10 @@ pub fn validate_stops(
 ) -> MathResult<()> {
     let ceiling = level_price(lower, step, levels, levels)?.saturating_mul(2);
     let (less, greater) = stop_triggers(mode, stop_loss, take_profit);
-    if stop_loss > ceiling || take_profit > ceiling || (less != 0 && greater != 0 && less >= greater) {
+    if stop_loss > ceiling
+        || take_profit > ceiling
+        || (less != 0 && greater != 0 && less >= greater)
+    {
         return Err(HgridError::InvalidGridParams);
     }
     Ok(())
@@ -184,7 +193,10 @@ mod tests {
     fn level_price_bounds() {
         assert_eq!(level_price(1_000, 10, 10, 10), Ok(1_100));
         assert_eq!(level_price(1_000, 10, 10, 0), Ok(1_000));
-        assert_eq!(level_price(1_000, 10, 10, 11), Err(HgridError::LevelOutOfRange));
+        assert_eq!(
+            level_price(1_000, 10, 10, 11),
+            Err(HgridError::LevelOutOfRange)
+        );
     }
 
     #[test]
@@ -219,27 +231,51 @@ mod tests {
     #[test]
     fn stop_order_sides_and_prices() {
         // Long: sell, stop-loss below, take-profit above
-        let order = stop_order(GridMode::Long, 3, 1_000, 2_000, 50).unwrap().unwrap();
+        let order = stop_order(GridMode::Long, 3, 1_000, 2_000, 50)
+            .unwrap()
+            .unwrap();
         let less = order.less.unwrap();
         let greater = order.greater.unwrap();
         assert_eq!(less.trade_side, PhoenixSide::Ask);
-        assert_eq!((less.trigger_price_in_ticks, less.execution_price_in_ticks), (1_000, 900));
-        assert_eq!((greater.trigger_price_in_ticks, greater.execution_price_in_ticks), (2_000, 1_800));
+        assert_eq!(
+            (less.trigger_price_in_ticks, less.execution_price_in_ticks),
+            (1_000, 900)
+        );
+        assert_eq!(
+            (
+                greater.trigger_price_in_ticks,
+                greater.execution_price_in_ticks
+            ),
+            (2_000, 1_800)
+        );
         assert_eq!(order.size, PhoenixConditionalSize::Percent(100));
 
         // Short: buy, stop-loss above, take-profit below
-        let order = stop_order(GridMode::Short, 3, 2_000, 1_000, -50).unwrap().unwrap();
+        let order = stop_order(GridMode::Short, 3, 2_000, 1_000, -50)
+            .unwrap()
+            .unwrap();
         let greater = order.greater.unwrap();
         assert_eq!(greater.trade_side, PhoenixSide::Bid);
-        assert_eq!((greater.trigger_price_in_ticks, greater.execution_price_in_ticks), (2_000, 2_200));
+        assert_eq!(
+            (
+                greater.trigger_price_in_ticks,
+                greater.execution_price_in_ticks
+            ),
+            (2_000, 2_200)
+        );
         assert_eq!(order.less.unwrap().trigger_price_in_ticks, 1_000);
 
         // only one price
-        let order = stop_order(GridMode::Long, 3, 1_000, 0, 50).unwrap().unwrap();
+        let order = stop_order(GridMode::Long, 3, 1_000, 0, 50)
+            .unwrap()
+            .unwrap();
         assert!(order.greater.is_none());
 
         // flat or no prices: nothing to place
-        assert_eq!(stop_order(GridMode::Neutral, 3, 1_000, 2_000, 0).unwrap(), None);
+        assert_eq!(
+            stop_order(GridMode::Neutral, 3, 1_000, 2_000, 0).unwrap(),
+            None
+        );
         assert_eq!(stop_order(GridMode::Long, 3, 0, 0, 50).unwrap(), None);
     }
 

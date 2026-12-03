@@ -1,9 +1,10 @@
 //! Program constants.
 use anchor_lang::prelude::*;
 
-pub const CONFIG_SEED: &[u8] = b"config";
-pub const USER_SEED: &[u8] = b"user";
-pub const GRID_SEED: &[u8] = b"grid";
+/// Layout versions of hgrid's accounts, stored in each for future migrations.
+pub const CONFIG_VERSION: u8 = 1;
+pub const USER_VERSION: u8 = 1;
+pub const GRID_VERSION: u8 = 1;
 
 pub const MAX_RELAYERS: usize = 4;
 /// At most Flight's global fee cap (10 bps on mainnet, read 2026-12-03): an override above it
@@ -26,8 +27,11 @@ pub const STOP_SLIPPAGE_BPS: u64 = 1_000;
 /// Phoenix's deposit cooldown (S2).
 pub const OPENING_FEE_BPS: u64 = 0;
 
+/// Bits of `ProtocolConfig::paused`.
 pub mod pause {
+    /// Blocks `grid_create`.
     pub const NEW_GRIDS: u8 = 1;
+    /// Blocks `grid_place_orders`.
     pub const PLACE: u8 = 2;
 }
 

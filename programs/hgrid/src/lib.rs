@@ -2,17 +2,18 @@
 //! grid's orders, at the grid's prices and size only; the owner alone moves funds and can always
 //! exit. See docs/accounts.md and docs/lifecycle.md.
 pub mod constants;
-mod heap;
 pub mod error;
 pub mod events;
-pub mod grid_math;
 pub mod instructions;
+pub mod protocol;
 pub mod state;
+pub mod utils;
 
 use anchor_lang::prelude::*;
 
 pub use instructions::*;
 pub use state::*;
+pub use utils::*;
 
 declare_id!("CgwmnNvQEZcetBjkD283ZSZZLnKF1KbQAgkqMkf6VGNr");
 
@@ -20,107 +21,118 @@ declare_id!("CgwmnNvQEZcetBjkD283ZSZZLnKF1KbQAgkqMkf6VGNr");
 pub mod hgrid {
     use super::*;
 
-    // admin
+    // Admin
 
-    pub fn initialize_config(ctx: Context<InitializeConfig>, args: InitConfigArgs) -> Result<()> {
-        instructions::admin::handle_initialize_config(ctx, args)
-    }
-
-    pub fn update_config(ctx: Context<AdminOnly>, args: UpdateConfigArgs) -> Result<()> {
-        instructions::admin::handle_update_config(ctx, args)
-    }
-
-    pub fn propose_admin(ctx: Context<AdminOnly>, new_admin: Pubkey) -> Result<()> {
-        instructions::admin::handle_propose_admin(ctx, new_admin)
-    }
-
-    pub fn accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
-        instructions::admin::handle_accept_admin(ctx)
-    }
-
-    // owner: account and funds
-
-    pub fn init_user(ctx: Context<InitUser>) -> Result<()> {
-        instructions::funds::handle_init_user(ctx)
-    }
-
-    pub fn deposit<'info>(ctx: Context<'info, Funds<'info>>, amount: u64) -> Result<()> {
-        instructions::funds::handle_deposit(ctx, amount)
-    }
-
-    pub fn withdraw<'info>(ctx: Context<'info, Funds<'info>>, amount: u64) -> Result<()> {
-        instructions::funds::handle_withdraw(ctx, amount)
-    }
-
-    pub fn claim_withdrawal<'info>(ctx: Context<'info, Funds<'info>>) -> Result<()> {
-        instructions::funds::handle_claim_withdrawal(ctx)
-    }
-
-    pub fn close_user(ctx: Context<CloseUser>) -> Result<()> {
-        instructions::funds::handle_close_user(ctx)
-    }
-
-    // owner: grids
-
-    pub fn create_grid<'info>(
-        ctx: Context<'info, CreateGrid<'info>>,
-        args: CreateGridArgs,
+    pub fn config_initialize(
+        ctx: Context<ConfigInitialize>,
+        args: ConfigInitializeArgs,
     ) -> Result<()> {
-        instructions::create_grid::handle_create_grid(ctx, args)
+        ConfigInitialize::handler(ctx, args)
     }
 
-    pub fn add_margin<'info>(ctx: Context<'info, OwnerGrid<'info>>, amount: u64) -> Result<()> {
-        instructions::owner_grid::handle_add_margin(ctx, amount)
+    pub fn config_update(ctx: Context<ConfigUpdate>, args: ConfigUpdateArgs) -> Result<()> {
+        ConfigUpdate::handler(ctx, args)
     }
 
-    pub fn set_stops<'info>(
-        ctx: Context<'info, OwnerGrid<'info>>,
-        stop_loss_ticks: u64,
-        take_profit_ticks: u64,
+    pub fn admin_propose(ctx: Context<AdminPropose>, new_admin: Pubkey) -> Result<()> {
+        AdminPropose::handler(ctx, new_admin)
+    }
+
+    pub fn admin_accept(ctx: Context<AdminAccept>) -> Result<()> {
+        AdminAccept::handler(ctx)
+    }
+
+    // User
+
+    pub fn user_initialize<'info>(ctx: Context<'info, UserInitialize<'info>>) -> Result<()> {
+        UserInitialize::handler(ctx)
+    }
+
+    pub fn user_deposit<'info>(ctx: Context<'info, UserDeposit<'info>>, amount: u64) -> Result<()> {
+        UserDeposit::handler(ctx, amount)
+    }
+
+    pub fn user_withdraw<'info>(
+        ctx: Context<'info, UserWithdraw<'info>>,
+        amount: u64,
     ) -> Result<()> {
-        instructions::owner_grid::handle_set_stops(ctx, stop_loss_ticks, take_profit_ticks)
+        UserWithdraw::handler(ctx, amount)
     }
 
-    pub fn stop_grid<'info>(ctx: Context<'info, OwnerGrid<'info>>) -> Result<()> {
-        instructions::owner_grid::handle_stop_grid(ctx)
-    }
-
-    pub fn close_position<'info>(
-        ctx: Context<'info, ClosePosition<'info>>,
-        lots: u64,
-        worst_price_ticks: u64,
+    pub fn user_claim_withdrawal<'info>(
+        ctx: Context<'info, UserClaimWithdrawal<'info>>,
     ) -> Result<()> {
-        instructions::owner_grid::handle_close_position(ctx, lots, worst_price_ticks)
+        UserClaimWithdrawal::handler(ctx)
     }
 
-    pub fn close_grid<'info>(ctx: Context<'info, CloseGrid<'info>>) -> Result<()> {
-        instructions::owner_grid::handle_close_grid(ctx)
+    pub fn user_close<'info>(ctx: Context<'info, UserClose<'info>>) -> Result<()> {
+        UserClose::handler(ctx)
     }
 
-    // relayer
+    // Grid owner
 
-    pub fn place_orders<'info>(
-        ctx: Context<'info, RelayerGrid<'info>>,
+    pub fn grid_create<'info>(
+        ctx: Context<'info, GridCreate<'info>>,
+        args: GridCreateArgs,
+    ) -> Result<()> {
+        GridCreate::handler(ctx, args)
+    }
+
+    pub fn grid_add_margin<'info>(
+        ctx: Context<'info, GridAddMargin<'info>>,
+        amount: u64,
+    ) -> Result<()> {
+        GridAddMargin::handler(ctx, amount)
+    }
+
+    pub fn grid_set_stops<'info>(
+        ctx: Context<'info, GridSetStops<'info>>,
+        args: GridSetStopsArgs,
+    ) -> Result<()> {
+        GridSetStops::handler(ctx, args)
+    }
+
+    /// Never checks `paused`.
+    pub fn grid_stop<'info>(ctx: Context<'info, GridStop<'info>>) -> Result<()> {
+        GridStop::handler(ctx)
+    }
+
+    /// The Flight accounts are optional: without them the IOC goes straight to Phoenix.
+    pub fn grid_close_position<'info>(
+        ctx: Context<'info, GridClosePosition<'info>>,
+        args: GridClosePositionArgs,
+    ) -> Result<()> {
+        GridClosePosition::handler(ctx, args)
+    }
+
+    pub fn grid_close<'info>(ctx: Context<'info, GridClose<'info>>) -> Result<()> {
+        GridClose::handler(ctx)
+    }
+
+    // Relayer
+
+    pub fn grid_place_orders<'info>(
+        ctx: Context<'info, GridPlaceOrders<'info>>,
         orders: Vec<PlaceOrder>,
     ) -> Result<()> {
-        instructions::relayer::handle_place_orders(ctx, orders)
+        GridPlaceOrders::handler(ctx, orders)
     }
 
-    pub fn cancel_orders<'info>(
-        ctx: Context<'info, RelayerGrid<'info>>,
+    pub fn grid_cancel_orders<'info>(
+        ctx: Context<'info, GridCancelOrders<'info>>,
         mode: CancelArg,
     ) -> Result<()> {
-        instructions::relayer::handle_cancel_orders(ctx, mode)
+        GridCancelOrders::handler(ctx, mode)
     }
 
-    pub fn halt_grid<'info>(
-        ctx: Context<'info, RelayerGrid<'info>>,
+    pub fn grid_halt<'info>(
+        ctx: Context<'info, GridHalt<'info>>,
         reason: HaltReason,
     ) -> Result<()> {
-        instructions::relayer::handle_halt_grid(ctx, reason)
+        GridHalt::handler(ctx, reason)
     }
 
-    pub fn arm_stops<'info>(ctx: Context<'info, RelayerGrid<'info>>) -> Result<()> {
-        instructions::relayer::handle_arm_stops(ctx)
+    pub fn grid_arm_stops<'info>(ctx: Context<'info, GridArmStops<'info>>) -> Result<()> {
+        GridArmStops::handler(ctx)
     }
 }
