@@ -683,3 +683,35 @@ fn view_margin_return_decodes_a_mainnet_response() {
         PhoenixCpiError::PhoenixReturnDataInvalid,
     );
 }
+
+#[test]
+fn trader_position_reads_the_active_entries() {
+    use trader_layout::*;
+
+    let mut data = trader_data(&empty_trader(Pubkey::new_unique()));
+    data.resize(POSITION_ENTRIES + 2 * POSITION_ENTRY_LEN, 0);
+    data[POSITION_CAPACITY..POSITION_CAPACITY + 8].copy_from_slice(&2u64.to_le_bytes());
+    let entry = |data: &mut Vec<u8>, slot: usize, asset: u64, lots: i64| {
+        let at = POSITION_ENTRIES + slot * POSITION_ENTRY_LEN;
+        data[at..at + 8].copy_from_slice(&asset.to_le_bytes());
+        data[at + 8..at + 16].copy_from_slice(&lots.to_le_bytes());
+    };
+    entry(&mut data, 0, 2, -150);
+    entry(&mut data, 1, 5, 40);
+
+    // only the first `len` slots count
+    data[POSITION_COUNT..POSITION_COUNT + 8].copy_from_slice(&1u64.to_le_bytes());
+    assert_eq!(parse_trader_position(&data, 2).unwrap(), -150);
+    assert_eq!(parse_trader_position(&data, 5).unwrap(), 0);
+
+    data[POSITION_COUNT..POSITION_COUNT + 8].copy_from_slice(&2u64.to_le_bytes());
+    assert_eq!(parse_trader_position(&data, 5).unwrap(), 40);
+    assert_eq!(parse_trader_position(&data, 7).unwrap(), 0);
+
+    // a length past the account is rejected
+    data[POSITION_COUNT..POSITION_COUNT + 8].copy_from_slice(&3u64.to_le_bytes());
+    assert_err(
+        parse_trader_position(&data, 2),
+        PhoenixCpiError::InvalidPhoenixAccount,
+    );
+}

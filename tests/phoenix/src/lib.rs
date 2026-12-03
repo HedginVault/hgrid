@@ -857,3 +857,63 @@ mod solana_message_size {
         size
     }
 }
+
+impl HgridHarness {
+    /// A funded owner (cross account with `usdc`) and child `idx` registered, synced and holding
+    /// `margin` quote lots.
+    pub fn owner_with_child(&mut self, usdc: u64, idx: u8, margin: u64) -> Owner {
+        let owner = self.owner();
+        self.onboard(&owner, usdc).expect("onboard");
+        let register = self.probe_register_ix(&owner, idx, 1);
+        let sync = self.probe_sync_ix(&owner, idx);
+        let transfer = self.probe_transfer_ix(&owner, idx, margin);
+        let result = self.send(&[register, sync, transfer], &owner.seed);
+        assert!(result.is_ok(), "child setup: {}", logs(&result));
+        owner
+    }
+
+    /// Lines of the logs that came from `msg!` in the probe or Phoenix.
+    pub fn program_logs(result: &Result<TransactionMetadata, FailedTransactionMetadata>) -> Vec<String> {
+        let all = match result {
+            Ok(meta) => &meta.logs,
+            Err(failed) => &failed.meta.logs,
+        };
+        all.iter()
+            .filter(|line| line.starts_with("Program log:"))
+            .cloned()
+            .collect()
+    }
+}
+
+impl HgridHarness {
+    /// Phoenix `execute_conditional_orders`, reverse-engineered against the mainnet binary: the
+    /// signer must be the market authority (the fixture payer); data is
+    /// `[conditional_order_index: u8, trigger: u8]` with trigger 1 = the `less` side
+    /// (0 = `greater`). The account at index 2 of the group is accepted as the orderbook; its
+    /// exact role is unknown.
+    pub fn execute_conditional_ix(&self, trader_account: &Pubkey, symbol: &str, index: u8, less: bool) -> Instruction {
+        let market = self.market(symbol);
+        let mut accounts = vec![
+            AccountMeta::new_readonly(PHOENIX_PROGRAM_ID, false),
+            AccountMeta::new_readonly(PHOENIX_LOG_AUTHORITY, false),
+            AccountMeta::new(PHOENIX_GLOBAL_CONFIGURATION, false),
+            AccountMeta::new(self.ctx.signer_pubkey("payer"), true),
+            AccountMeta::new(market.orderbook, false),
+            AccountMeta::new(*trader_account, false),
+            AccountMeta::new(self.exchange.perp_asset_map, false),
+        ];
+        accounts.extend(self.exchange.tail().into_iter().map(|key| AccountMeta::new(key, false)));
+        accounts.extend([
+            AccountMeta::new(market.orderbook, false),
+            AccountMeta::new(market.spline_collection, false),
+            AccountMeta::new(conditional_orders_address(trader_account), false),
+        ]);
+        let mut data = vec![0x65, 0xd6, 0x6e, 0x00, 0xbe, 0xe2, 0xb1, 0xec];
+        data.extend([index, less as u8]);
+        Instruction {
+            program_id: PHOENIX_PROGRAM_ID,
+            accounts,
+            data,
+        }
+    }
+}

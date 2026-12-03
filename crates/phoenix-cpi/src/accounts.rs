@@ -245,12 +245,30 @@ impl Trader {
     }
 }
 
-/// The trader's position on `asset_id`, in signed base lots (0 when it holds none).
-///
-/// Stub until the S7 spike decides where the position is read.
+/// The trader's position on `asset_id`, in signed base lots (0 when it holds none), read from
+/// the trader account's position map: `len` at 224, then 40-byte entries from 240 whose first
+/// `len` slots are the active ones (`{ asset_id: u64, base_lot_position: i64, .. }`).
 pub fn trader_position(trader_account: &AccountInfo, asset_id: u32) -> Result<i64> {
-    let _ = (trader_account, asset_id);
-    err!(PhoenixCpiError::NotImplemented)
+    validate_owner(trader_account)?;
+    let data = trader_account.try_borrow_data()?;
+    parse_trader_position(&data, asset_id)
+}
+
+pub fn parse_trader_position(data: &[u8], asset_id: u32) -> Result<i64> {
+    use trader_layout::*;
+
+    validate_account_data(data, account_discriminator::TRADER, LEN)?;
+    let len = read_u64(data, POSITION_COUNT) as usize;
+    validate!(
+        data.len() >= POSITION_ENTRIES + len.saturating_mul(POSITION_ENTRY_LEN),
+        PhoenixCpiError::InvalidPhoenixAccount
+    )?;
+
+    Ok((0..len)
+        .map(|i| POSITION_ENTRIES + i * POSITION_ENTRY_LEN)
+        .find(|entry| read_u64(data, entry + ENTRY_ASSET_ID) == asset_id as u64)
+        .map(|entry| read_i64(data, entry + ENTRY_BASE_LOT_POSITION))
+        .unwrap_or(0))
 }
 
 /// The accounts Phoenix needs to act on one market.
