@@ -1,0 +1,21 @@
+[package]
+name = "hgrid-phoenix-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Detached from the program workspace: the Phoenix fixture pins Solana 3.x crate versions
+# (`~3.4` instruction, `=0.16.0` LiteSVM) the programs don't need to carry.
+[workspace]
+
+[dependencies]
+phoenix-cpi = { path = "../../crates/phoenix-cpi" }
+anchor-lang = "1.2.0"
+borsh = "1"
+phoenix-rise-ix = { version = "=0.6.5", features = ["solana"] }
+phoenix-rise-litesvm-test = "=0.6.5"
+litesvm = "0.16"
+# The fixture's phoenix-rise-api 0.6.5 doesn't build against later 0.6.x of these.
+phoenix-rise-accounts = "=0.6.5"
+phoenix-rise-math = "=0.6.5"
+phoenix-rise-types = "=0.6.5"

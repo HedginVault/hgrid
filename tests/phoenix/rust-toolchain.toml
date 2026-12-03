@@ -1,0 +1,5 @@
+# Host-only test crate: LiteSVM 0.16's solana-syscalls 4.2 needs Rust >= 1.93
+# (`maybe_uninit_write_slice`); the programs stay on 1.89 (root rust-toolchain.toml).
+[toolchain]
+channel = "stable"
+profile = "minimal"

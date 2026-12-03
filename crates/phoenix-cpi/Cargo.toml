@@ -1,0 +1,18 @@
+[package]
+name = "phoenix-cpi"
+version = "0.1.0"
+description = "Phoenix Perpetuals, Flight, Ember and Hawkeye CPIs for Anchor 1.2 programs"
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "phoenix_cpi"
+
+[dependencies]
+anchor-lang = "1.2.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+[dev-dependencies]
+sha2 = "0.10"
