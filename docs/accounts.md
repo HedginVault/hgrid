@@ -32,14 +32,16 @@ UserAccount PDA as trader authority.
 | ProtocolConfig | hgrid | `["config"]` | program | never closed |
 | UserAccount | hgrid | `["user", owner]` | wallet | refunded by `close_user` |
 | Grid | hgrid | `["grid", user_account, [child_index]]` | live grid | refunded by `close_grid` |
-| Phoenix **cross** trader | Phoenix | `["trader", user_account, [0, 0]]` | user | ~0.0084 SOL (32 positions, Phoenix's minimum); **never refunded**: Phoenix has no close instruction |
+| Phoenix **cross** trader | Phoenix | `["trader", user_account, [0, 0]]` | user | ~0.0084 SOL (32 positions, Phoenix's minimum); not refunded (Phoenix 0.6.5's `close_trader_account` is a possible future refund, out of scope) |
 | Phoenix **isolated child** trader | Phoenix | `["trader", user_account, [0, i]]`, `i = 1..=100` | grid running at once | ~0.0021 SOL (280 B, 1 position); never refunded, **reused** by the next grid |
-| Child's conditional-orders account | Phoenix | derived from the child trader | child | to be measured; reused with the child |
+| Child's conditional-orders account | Phoenix | `["conditional_orders", child_trader]` | child | capacity 2 (slot 0 is reserved, so it holds one order): 320 B, ~0.0023 SOL; reused with the child. Capacity 1 is broken: the first order grows it to 3,792 B (S9) |
 | UserAccount's USDC and canonical ATAs | Token | ATA of the UserAccount | user | refunded by `close_user` |
 | Flight builder state and builder trader | Flight / Phoenix | Flight's, under the protocol's builder authority | protocol | set up once off-program |
 
 The rent figures come from mainnet rent per byte, measured against a live trader account:
-`(bytes + 128) × 5,080` lamports. A trader account is `240 + 40 × max_positions` bytes.
+`(bytes + 128) × 5,080` lamports (mainnet `getMinimumBalanceForRentExemption`). A trader account is
+`240 + 40 × max_positions` bytes. LiteSVM charges 6,960 lamports per byte, so the test suite sees
+higher figures (spikes.md, side measurements).
 
 ## How the two kinds of trader account divide the work
 
@@ -74,7 +76,7 @@ parameters.
 | `admin` | Pubkey | Can update this account. Meant to be a multisig. |
 | `pending_admin` | Pubkey | Two-step admin transfer; default key when none is pending. |
 | `relayers` | [Pubkey; 4] | Keys allowed to call the relayer instructions. Default key = empty slot. |
-| `fee_bps` | u16 | Fee for **new** grids, on filled notional, charged through Flight. At most `MAX_FEE_BPS` (a constant in the program). |
+| `fee_bps` | u16 | Fee for **new** grids, on filled notional, charged through Flight. At most `MAX_FEE_BPS` = 10, Flight's mainnet global cap (an override above it fails every order). |
 | `flight_builder_authority` | Pubkey | The protocol's Flight builder authority. |
 | `flight_builder_state` | Pubkey | Flight's `builder_state` PDA for that authority. Stored, so no derivation per order. |
 | `flight_builder_trader` | Pubkey | The protocol's Phoenix trader that receives builder fees. |
@@ -131,10 +133,9 @@ funds or fee state.
 | `fee_bps` | u16 | Copied from the config at creation; the rate every order of this grid is charged. |
 | `margin_quote_lots` | u64 | Collateral moved into the child so far (creation plus `add_margin`). Informational. |
 | `open_base_lots` | i64 | Opening position bought (+) or sold (−) at creation; 0 for Neutral. |
-| `open_quote_lots` | u64 | What the opening cost, from Phoenix's fill. The entry, for P&L. |
-| `stop_loss_ticks` | u64 | Mirror of the Phoenix stop-loss on the child; 0 = none. |
-| `take_profit_ticks` | u64 | Mirror of the Phoenix take-profit on the child; 0 = none. |
-| `conditional_order_index` | u8 | Slot of the stop in the conditional-orders account; 255 = none. |
+| `open_quote_lots` | u64 | What the opening cost: the absolute virtual quote lots of the child's position entry after the IOC (S6). The entry, for P&L. |
+| `stop_loss_ticks` | u64 | Stored stop-loss trigger; 0 = none. For a Neutral grid, the lower exit. |
+| `take_profit_ticks` | u64 | Stored take-profit trigger; 0 = none. For a Neutral grid, the upper exit. |
 | `halt_reason` | u8 | Why the relayer halted it (stop fired, liquidated, other); 0 otherwise. |
 | `created_at` | i64 | Unix time. |
 | `bump` | u8 | |
@@ -152,6 +153,15 @@ band, never against the mode.
 | Short | bottom level `0` | sell `size × e` | `0` | `size × n` |
 
 The child holds only this grid's position, so the band reads the child's single position directly.
+
+### Stops
+
+The stop prices live on the Grid; Phoenix holds them only while the child has a position, because it
+refuses a stop on a flat position (S9). They are placed as one `Percent(100)` position conditional order
+(IOC, worst price 10% past the trigger) in slot 1 of the child's conditional-orders account, which hgrid
+reads to tell whether a stop is armed (no index is stored). Long: the stop-loss fires below, the
+take-profit above, selling. Short: the stop-loss fires above, the take-profit below, buying. Neutral: the
+stop-loss price is the lower exit and the take-profit the upper exit, on whichever side the position is.
 
 ### Status
 
@@ -199,7 +209,7 @@ carried over from the Hedgin vault's `protocol/phoenix.rs`. New: the isolated-ch
 | UserAccount | create, close | | | read |
 | Collateral (cross ↔ wallet) | deposit, withdraw | **nothing** | **nothing** | |
 | Collateral (cross ↔ child) | into a child at creation and `add_margin`; back at `close_grid` | **nothing** | **nothing** | |
-| Grid parameters | set at creation; stops any time | | | |
+| Grid parameters | set at creation; stops any time | arm the stored stops (`arm_stops`) | | |
 | Grid status | stop, close | halt | | |
 | Grid orders | cancel (via stop) | place (checked), cancel | | |
 | Fee rate of a grid | | | only for grids created after the change | |

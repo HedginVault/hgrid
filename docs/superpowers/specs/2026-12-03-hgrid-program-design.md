@@ -1,7 +1,7 @@
 # hgrid: the grid trading program
 
 Date: 2026-12-03
-Status: design, approved in conversation; reference docs written. Plan next.
+Status: design, approved in conversation; revised after the Phase 1 spikes ([docs/spikes.md](../../spikes.md)); program built in Phase 2.
 
 How the program works is in two reference docs, which are part of this design:
 
@@ -28,8 +28,8 @@ accrued by the program).
 ## Goals
 
 - The owner creates, funds, stops and withdraws with their own wallet; no one else can move their funds.
-- The relayer can only place orders on the grid's levels, at the grid's size, post-only, inside the
-  grid's position band, and cancel them.
+- The relayer can only place limit orders on the grid's levels, at the grid's size, inside the grid's
+  position band, and cancel them; and arm the grid's stored stops.
 - Each grid's risk is contained to its own margin, in an isolated Phoenix child account.
 - The owner can exit without the relayer, the app or the admin; pause never blocks exit.
 - Light on compute: no settle, no mark read, no per-level state on the relayer's path.
@@ -59,8 +59,11 @@ accrued by the program).
 - (A) strict: the program derives the empty level from a settled position and allows only the missing
   levels.
 - (B) loose: the relayer is free inside the range.
-- **Chosen: loose with light checks.** Level index instead of price, fixed size, forced post-only without
-  slide, and a band on the filled position from the mode.
+- **Chosen: loose with light checks.** Level index instead of price, fixed size, and a band on the
+  filled position from the mode, checked after the order (S7).
+- Orders are plain limit orders, not post-only (revised after S1): only plain limits are on Phoenix's
+  documented pending builder-fee path. A relayer sending the wrong side gets an immediate fill at the
+  level price or better, pays the taker fee, and stays inside the band. Accepted.
 - **Stacked resting orders at one level are an accepted risk.** Counting resting lots would need another
   read on the relayer's path, and one-order-per-level would need per-level state. Neither is worth it,
   because the damage is capped by the grid's isolated margin.
@@ -72,6 +75,9 @@ accrued by the program).
 - (D) a Phoenix Flight builder fee.
 - **Chosen: D.** Phoenix measures fills at match time and collects the fee itself, on maker fills too
   (the "pending" path, paid T+1). The program has no fee state.
+- S1 showed no on-chain charge for a resting fill. Mainnet evidence (spikes.md § Mainnet evidence)
+  shows maker fills of plain limit orders are billed off chain by Phoenix as pending escrow payments
+  that the builder authority claims. **Kept D** (user decision, 2026-12-03).
 
 **Phoenix account layout.**
 - One cross account per user: shared margin, one grid per market, no isolated-only markets.
@@ -89,9 +95,15 @@ accrued by the program).
 - (B) the relayer triggers after reading the mark.
 - **Chosen: A.** No extra power for the relayer and no compute for us. After a stop fires or the child is
   liquidated, the relayer only halts the grid (cancel all).
+- Revised after S9: Phoenix refuses a stop on a flat position, so the prices are stored on the Grid and
+  the stop is placed only once the child holds a position: at creation after an opening, by the owner's
+  `set_stops`, or by the relayer's `arm_stops`, which can only place the stored prices, `Percent(100)`.
+  Stops fire only through Phoenix's keeper (`execute_conditional_orders`), and the grid's resting
+  orders survive a fired stop, so `halt_grid` matters.
 
 **Long and Short opening.** The owner signs it inside `create_grid`: an IOC that fills all or nothing,
-capped at the owner's worst price, sent through Flight. If it doesn't fill, nothing is created, so a grid
+capped at the owner's worst price, sent through Flight with fee override 0 (a just-funded child can't
+pay a Flight fee during Phoenix's deposit cooldown, S2). If it doesn't fill, nothing is created, so a grid
 can't be half-built. This is the pilot's rule ("market order first, then the limit orders"), made atomic.
 
 ## Calls made in writing the docs (review these)
@@ -110,12 +122,18 @@ can't be half-built. This is the pilot's rule ("market order first, then the lim
   and closes it.
 - `close_position` is the owner's reduce-only IOC for leftovers. It goes through Flight, so it pays the
   builder fee like any fill.
-- `close_user` leaves the Phoenix traders behind (Phoenix can't close one); `init_user` reuses them.
+- `close_user` leaves the Phoenix traders behind; `init_user` reuses them. Phoenix 0.6.5 lists
+  `close_trader_account`, a possible future rent refund (untested, out of scope).
 - The cross account is registered with 32 positions, Phoenix's minimum, since it holds none in hgrid's
   use.
-- `MAX_FEE_BPS` is a constant in the program; its value is the team's to set.
+- `MAX_FEE_BPS` is a constant in the program, at most Flight's global cap (10 bps on mainnet, read
+  2026-12-03), so it is 10.
 
 ## To verify first
+
+All nine were run in Phase 1; results in [docs/spikes.md](../../spikes.md). The S1 gate is resolved
+(D kept). What stays open is listed under **Open items** below.
+
 
 Each item is a small spike against a mainnet fork (LiteSVM with Phoenix and Flight dumped, as the Hedgin
 vault's `tests/litesvm-phoenix` does), done before product code. They are ordered by how much depends on
@@ -145,6 +163,17 @@ them.
 9. **Position conditional orders on a child:** one can be placed on a flat position (Neutral at creation)
    and sized to the position at trigger time; what happens to resting orders when it fires; rent of the
    child's conditional-orders account.
+
+## Open items
+
+- **Maker-fill fee amounts on mainnet:** the pending path can't be observed locally; the first escrow
+  claims show the amounts and who funds them.
+- **Onboarding (S5):** whether mainnet gives a newly registered PDA trader its trading flags. Fallback:
+  the protocol's Flight onboarder signer calls `OnboardTrader` off-program for each new cross account
+  (spikes.md § Onboarding).
+- **Ops:** the builder authority claims pending payments (Phoenix `AcceptEscrowRequest`) off-program.
+- **Ops check:** Phoenix's deposit cooldown (0 slots on mainnet today) and Flight's global fee cap
+  (10 bps) can change; `MAX_FEE_BPS` must follow the cap.
 
 ## Order of work
 

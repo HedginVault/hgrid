@@ -34,13 +34,14 @@ isolated child accounts, with the protocol fee charged by Phoenix Flight.
   - `["grid", user_account, [child_index]]`
   - Phoenix trader `["trader", user_account, [0, subaccount]]`
 - Cross account: subaccount 0, `max_positions = 32`. Child: subaccount `1..=100`, `max_positions = 1`.
-- `MAX_RELAYERS = 4`. `MAX_FEE_BPS = 100` is a constant the team may change; `fee_bps ≤ MAX_FEE_BPS`
+- `MAX_RELAYERS = 4`. `MAX_FEE_BPS = 10` (Flight's mainnet global cap; was 100 before the spikes); `fee_bps ≤ MAX_FEE_BPS`
   is checked in `initialize_config` and `update_config`.
 - The relayer never passes a price or a size: price = `lower_ticks + level × step_ticks`, size =
   `size_lots`.
-- Every order hgrid sends goes through Flight `proxy_instruction_with_fee_override(grid.fee_bps)`:
-  relayer orders, opening IOC, `close_position`.
-- Relayer orders are post-only, `slide = false`, `client_order_id = level`.
+- Every order hgrid sends goes through Flight `proxy_instruction_with_fee_override`: relayer orders and
+  `close_position` with `grid.fee_bps`, the opening IOC with 0 (S2).
+- Relayer orders are plain limit orders (revised after S1), `CancelProvide`, `client_order_id = level`,
+  at most 12 per call, band checked after the CPI (S7). Stops: see `arm_stops` (S9).
 - The opening IOC has `min_base_lots_to_fill` = the full opening size and is not reduce-only;
   `close_position` is reduce-only.
 - `stop_grid`, `close_position`, `close_grid`, `withdraw`, `claim_withdrawal` and `close_user` never
