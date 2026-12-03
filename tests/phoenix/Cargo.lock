@@ -1882,12 +1882,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hgrid"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "phoenix-cpi",
+]
+
+[[package]]
 name = "hgrid-phoenix-tests"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "borsh",
  "bytemuck",
+ "hgrid",
  "litesvm",
  "phoenix-cpi",
  "phoenix-rise-accounts",

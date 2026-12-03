@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 phoenix-cpi = { path = "../../crates/phoenix-cpi" }
+hgrid = { path = "../../programs/hgrid", features = ["no-entrypoint"] }
 bytemuck = "1"
 anchor-lang = "1.2.0"
 borsh = "1"

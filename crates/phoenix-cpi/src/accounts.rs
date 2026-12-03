@@ -258,6 +258,24 @@ pub fn trader_position(trader_account: &AccountInfo, asset_id: u32) -> Result<i6
 }
 
 pub fn parse_trader_position(data: &[u8], asset_id: u32) -> Result<i64> {
+    Ok(parse_trader_position_entry(data, asset_id)?.base_lots)
+}
+
+/// A position entry: signed base lots and the signed virtual quote lots (the position's cost,
+/// before fees; negative for a long).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PositionEntry {
+    pub base_lots: i64,
+    pub virtual_quote_lots: i64,
+}
+
+pub fn trader_position_entry(trader_account: &AccountInfo, asset_id: u32) -> Result<PositionEntry> {
+    validate_owner(trader_account)?;
+    let data = trader_account.try_borrow_data()?;
+    parse_trader_position_entry(&data, asset_id)
+}
+
+pub fn parse_trader_position_entry(data: &[u8], asset_id: u32) -> Result<PositionEntry> {
     use trader_layout::*;
 
     validate_account_data(data, account_discriminator::TRADER, LEN)?;
@@ -270,8 +288,49 @@ pub fn parse_trader_position(data: &[u8], asset_id: u32) -> Result<i64> {
     Ok((0..len)
         .map(|i| POSITION_ENTRIES + i * POSITION_ENTRY_LEN)
         .find(|entry| read_u64(data, entry + ENTRY_ASSET_ID) == asset_id as u64)
-        .map(|entry| read_i64(data, entry + ENTRY_BASE_LOT_POSITION))
-        .unwrap_or(0))
+        .map(|entry| PositionEntry {
+            base_lots: read_i64(data, entry + ENTRY_BASE_LOT_POSITION),
+            virtual_quote_lots: read_i64(data, entry + ENTRY_VIRTUAL_QUOTE_LOT_POSITION),
+        })
+        .unwrap_or_default())
+}
+
+/// Index of the first conditional order with an armed trigger, if any. The account is a 96-byte
+/// header followed by 112-byte orders; slot 0 is reserved. Each order carries two 24-byte trigger
+/// orders (at 64 and 88) whose flag byte (at +17) has bit 0 set while armed.
+pub fn armed_conditional_order(conditional_orders: &AccountInfo) -> Result<Option<u8>> {
+    validate_owner(conditional_orders)?;
+    let data = conditional_orders.try_borrow_data()?;
+    Ok(parse_armed_conditional_order(&data))
+}
+
+pub fn parse_armed_conditional_order(data: &[u8]) -> Option<u8> {
+    use conditional_orders_layout::*;
+
+    let slots = data.len().saturating_sub(HEADER_LEN) / ORDER_LEN;
+    (1..slots.min(u8::MAX as usize)).find_map(|index| {
+        let order = HEADER_LEN + index * ORDER_LEN;
+        let armed = [GREATER_TRIGGER, LESS_TRIGGER]
+            .iter()
+            .any(|trigger| data[order + trigger + TRIGGER_FLAGS] & 1 != 0);
+        armed.then_some(index as u8)
+    })
+}
+
+/// Phoenix asset id of the market whose orderbook this is.
+pub fn orderbook_asset_id(orderbook: &AccountInfo) -> Result<u32> {
+    validate_owner(orderbook)?;
+    let data = orderbook.try_borrow_data()?;
+    parse_orderbook_asset_id(&data)
+}
+
+pub fn parse_orderbook_asset_id(data: &[u8]) -> Result<u32> {
+    validate_account_data(
+        data,
+        account_discriminator::ORDERBOOK,
+        orderbook_layout::ASSET_ID + 4,
+    )?;
+    Ok(read_u32(data, orderbook_layout::ASSET_ID))
 }
 
 /// The accounts Phoenix needs to act on one market.

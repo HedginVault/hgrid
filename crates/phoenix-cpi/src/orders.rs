@@ -144,6 +144,27 @@ impl OrderPacket {
         }
     }
 
+    /// A plain limit order: rests, or takes at the limit price or better; a self-trade cancels
+    /// the resting side.
+    pub fn limit(
+        side: PhoenixSide,
+        price_in_ticks: u64,
+        num_base_lots: u64,
+        client_order_id: u128,
+    ) -> Self {
+        Self::Limit {
+            side,
+            price_in_ticks,
+            num_base_lots,
+            self_trade_behavior: PhoenixSelfTradeBehavior::CancelProvide,
+            match_limit: None,
+            client_order_id,
+            last_valid_slot: None,
+            order_flags: ORDER_FLAG_NONE,
+            cancel_existing: false,
+        }
+    }
+
     /// An IOC capped at `worst_price_in_ticks` that fills at least `min_base_lots_to_fill`.
     pub fn ioc(
         side: PhoenixSide,

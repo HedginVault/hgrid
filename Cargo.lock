@@ -591,6 +591,7 @@ name = "hgrid"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
+ "phoenix-cpi",
 ]
 
 [[package]]

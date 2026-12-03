@@ -8,6 +8,9 @@
 //! Needs `anchor build` (for `target/deploy/*.so`) and `PHOENIX_MAINNET_BPF_PROGRAMS=1` to fetch
 //! and cache the mainnet binaries on first run (`PHOENIX_MAINNET_RPC_URL` overrides the RPC).
 
+mod hgrid_ix;
+
+pub use crate::hgrid_ix::*;
 pub use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
 pub use phoenix_rise_litesvm_test::SdkLocalnetContext;
 

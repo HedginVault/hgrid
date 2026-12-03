@@ -68,6 +68,13 @@ pub mod account_discriminator {
     pub const TRADER: [u8; 8] = [41, 97, 73, 105, 110, 214, 112, 9];
     pub const GLOBAL_TRADER_INDEX: [u8; 8] = [145, 92, 169, 6, 5, 144, 1, 205];
     pub const ACTIVE_TRADER_BUFFER: [u8; 8] = [192, 255, 205, 165, 80, 154, 131, 5];
+    pub const ORDERBOOK: [u8; 8] = [65, 1, 40, 241, 166, 14, 86, 188];
+}
+
+/// `OrderbookHeader`: discriminant, status, base lot decimals, padding, sequence number (16), then
+/// `asset_id: u32`.
+pub mod orderbook_layout {
+    pub const ASSET_ID: usize = 32;
 }
 
 /// `sha256("return:phoenix_hawkeye_margin")[..8]`
@@ -113,4 +120,15 @@ pub mod trader_layout {
     pub const POSITION_ENTRY_LEN: usize = 40;
     pub const ENTRY_ASSET_ID: usize = 0;
     pub const ENTRY_BASE_LOT_POSITION: usize = 8;
+    pub const ENTRY_VIRTUAL_QUOTE_LOT_POSITION: usize = 16;
+}
+
+/// Conditional-orders account: `ConditionalOrderHeader` (96 bytes), then `capacity` orders of 112
+/// bytes (phoenix-rise-accounts 0.6.5 `conditional_orders.rs`).
+pub mod conditional_orders_layout {
+    pub const HEADER_LEN: usize = 96;
+    pub const ORDER_LEN: usize = 112;
+    pub const GREATER_TRIGGER: usize = 64;
+    pub const LESS_TRIGGER: usize = 88;
+    pub const TRIGGER_FLAGS: usize = 17;
 }

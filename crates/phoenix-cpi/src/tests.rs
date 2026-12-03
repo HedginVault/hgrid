@@ -715,3 +715,83 @@ fn trader_position_reads_the_active_entries() {
         PhoenixCpiError::InvalidPhoenixAccount,
     );
 }
+
+#[test]
+fn trader_position_entry_reads_virtual_quote_lots() {
+    use trader_layout::*;
+
+    let mut data = trader_data(&empty_trader(Pubkey::new_unique()));
+    data.resize(POSITION_ENTRIES + POSITION_ENTRY_LEN, 0);
+    data[POSITION_COUNT..POSITION_COUNT + 8].copy_from_slice(&1u64.to_le_bytes());
+    let at = POSITION_ENTRIES;
+    data[at..at + 8].copy_from_slice(&3u64.to_le_bytes());
+    data[at + 8..at + 16].copy_from_slice(&100i64.to_le_bytes());
+    data[at + 16..at + 24].copy_from_slice(&(-150_500_000i64).to_le_bytes());
+
+    assert_eq!(
+        parse_trader_position_entry(&data, 3).unwrap(),
+        PositionEntry {
+            base_lots: 100,
+            virtual_quote_lots: -150_500_000
+        }
+    );
+    assert_eq!(
+        parse_trader_position_entry(&data, 4).unwrap(),
+        PositionEntry::default()
+    );
+}
+
+#[test]
+fn armed_conditional_order_scans_from_slot_one() {
+    use conditional_orders_layout::*;
+
+    let mut data = vec![0u8; HEADER_LEN + 3 * ORDER_LEN];
+    assert_eq!(parse_armed_conditional_order(&data), None);
+
+    // slot 0 is reserved and ignored
+    data[HEADER_LEN + LESS_TRIGGER + TRIGGER_FLAGS] = 1;
+    assert_eq!(parse_armed_conditional_order(&data), None);
+
+    // an inactive trigger (flags without bit 0) doesn't count
+    data[HEADER_LEN + 2 * ORDER_LEN + GREATER_TRIGGER + TRIGGER_FLAGS] = 0b110;
+    assert_eq!(parse_armed_conditional_order(&data), None);
+
+    data[HEADER_LEN + 2 * ORDER_LEN + LESS_TRIGGER + TRIGGER_FLAGS] = 1;
+    assert_eq!(parse_armed_conditional_order(&data), Some(2));
+    data[HEADER_LEN + ORDER_LEN + GREATER_TRIGGER + TRIGGER_FLAGS] = 0b11;
+    assert_eq!(parse_armed_conditional_order(&data), Some(1));
+}
+
+#[test]
+fn limit_packet_cancels_the_resting_side_on_self_trade() {
+    match OrderPacket::limit(PhoenixSide::Bid, 10, 2, 7) {
+        OrderPacket::Limit {
+            self_trade_behavior,
+            client_order_id,
+            order_flags,
+            ..
+        } => {
+            assert_eq!(self_trade_behavior, PhoenixSelfTradeBehavior::CancelProvide);
+            assert_eq!(client_order_id, 7);
+            assert_eq!(order_flags, ORDER_FLAG_NONE);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn orderbook_asset_id_reads_the_header() {
+    assert_eq!(
+        account_discriminator::ORDERBOOK,
+        sighash("account:orderbook")
+    );
+    let mut data = vec![0u8; 64];
+    data[..8].copy_from_slice(&account_discriminator::ORDERBOOK);
+    data[32..36].copy_from_slice(&7u32.to_le_bytes());
+    assert_eq!(parse_orderbook_asset_id(&data).unwrap(), 7);
+    data[0] ^= 1;
+    assert_err(
+        parse_orderbook_asset_id(&data),
+        PhoenixCpiError::InvalidPhoenixAccount,
+    );
+}
