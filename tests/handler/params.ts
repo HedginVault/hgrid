@@ -17,26 +17,26 @@ export const CHILD_INDEX = 1;
 
 // admin
 
-/// initialize_config. Admin default: the provider wallet. Relayers: up to 4, the wallet when empty.
+/// config_initialize. Admin default: the provider wallet. Relayers: up to 4, the wallet when empty.
 export const CONFIG = {
   admin: new PublicKey("11111111111111111111111111111111"),
   relayers: [] as PublicKey[],
   feeBps: 5, // at most MAX_FEE_BPS (10) = Flight's global cap
 };
 
-/// Flight builder that collects the fee: required by initialize_config. Its state is Flight's PDA
+/// Flight builder that collects the fee: required by config_initialize. Its state is Flight's PDA
 /// for the authority; its trader defaults to the authority's Phoenix cross account.
 export const FLIGHT_BUILDER_AUTHORITY = new PublicKey("11111111111111111111111111111111");
 export const FLIGHT_BUILDER_TRADER = new PublicKey("11111111111111111111111111111111");
 
-/// update_config: only the fields set here change (null = keep).
+/// config_update: only the fields set here change (null = keep).
 export const UPDATE_CONFIG = {
   feeBps: null as number | null,
   relayers: null as PublicKey[] | null,
-  paused: null as number | null, // bit 1 new grids, bit 2 place_orders
+  paused: null as number | null, // bit 1 new grids, bit 2 grid_place_orders
 };
 
-/// propose_admin; accept_admin is then signed by this wallet.
+/// admin_propose; admin_accept is then signed by this wallet.
 export const NEW_ADMIN = new PublicKey("11111111111111111111111111111111");
 
 // owner: funds
@@ -46,7 +46,7 @@ export const WITHDRAW_USDC = 50;
 
 // owner: grids
 
-/// create_grid. Levels are lowerUsd + i × stepUsd for i in 0..=levels; Neutral rests bids below
+/// grid_create. Levels are lowerUsd + i × stepUsd for i in 0..=levels; Neutral rests bids below
 /// the start level and asks above it, Long and Short open a position first (IOC, worst price).
 export const GRID = {
   mode: "neutral" as "neutral" | "long" | "short",
@@ -63,16 +63,16 @@ export const GRID = {
 
 export const ADD_MARGIN_USDC = 10;
 
-/// set_stops, 0 clears one.
+/// grid_set_stops, 0 clears one.
 export const STOPS = { stopLossUsd: 0, takeProfitUsd: 0 };
 
-/// close_position: base size to close (0 = the whole position) and the IOC's worst price.
+/// grid_close_position: base size to close (0 = the whole position) and the IOC's worst price.
 /// CLOSE_DIRECT=true goes straight to Phoenix without Flight (no builder fee).
 export const CLOSE_POSITION = { sizeBase: 0, worstUsd: 0 };
 
 // relayer
 
-/// place_orders: grid levels and sides, at most 12 per call. Empty: bids on the levels below
+/// grid_place_orders: grid levels and sides, at most 12 per call. Empty: bids on the levels below
 /// GRID.startLevel and asks above it, nearest first, capped at 12.
 export const PLACE_ORDERS: { level: number; side: "bid" | "ask" }[] = [];
 

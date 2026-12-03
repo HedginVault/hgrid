@@ -7,7 +7,7 @@ import { log, program, run } from "./setup";
 /// Registers the child on first use, funds it with the margin from the cross account, opens a
 /// Long/Short position through Flight (fee 0) and arms the stops, in one transaction.
 describe("hgrid", () => {
-  it("create_grid", async () => {
+  it("grid_create", async () => {
     const { exchange, market, accounts } = await getContext();
     const ticks = (usd: number) => new BN(usd ? usdToTicks(market, usd) : 0);
 
@@ -28,8 +28,8 @@ describe("hgrid", () => {
     log("Args", args);
 
     const ix = await program.methods
-      .createGrid(args)
-      .accountsPartial(accounts.createGrid())
+      .gridCreate(args)
+      .accountsPartial(accounts.gridCreate())
       .remainingAccounts(exchange.tail)
       .instruction();
 

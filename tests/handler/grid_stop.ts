@@ -1,16 +1,15 @@
 import { getContext } from "./context";
 import { program, run } from "./setup";
 
-/// Needs a stopped grid with no position: sweeps the child's collateral back to the cross account
-/// and closes the Grid (the child stays registered for reuse).
+/// Cancels the grid's resting orders and its stop; the position stays (grid-close-position exits it).
 describe("hgrid", () => {
-  it("close_grid", async () => {
+  it("grid_stop", async () => {
     const { exchange, accounts, requireGrid } = await getContext();
     requireGrid();
 
     const ix = await program.methods
-      .closeGrid()
-      .accountsPartial(accounts.closeGrid())
+      .gridStop()
+      .accountsPartial(accounts.gridStop())
       .remainingAccounts(exchange.tail)
       .instruction();
 

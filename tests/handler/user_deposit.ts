@@ -4,13 +4,13 @@ import { log, program, run } from "./setup";
 
 /// Owner USDC -> Ember canonical -> the cross account.
 describe("hgrid", () => {
-  it("deposit", async () => {
+  it("user_deposit", async () => {
     const { exchange, accounts } = await getContext();
     log("Amount (USDC)", DEPOSIT_USDC);
 
     const ix = await program.methods
-      .deposit(usdc(DEPOSIT_USDC))
-      .accountsPartial(accounts.funds())
+      .userDeposit(usdc(DEPOSIT_USDC))
+      .accountsPartial(accounts.userDeposit())
       .remainingAccounts(exchange.tail)
       .instruction();
 

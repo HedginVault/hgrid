@@ -6,8 +6,8 @@ import { connection, log, orWallet, SEND, wallet } from "./setup";
 
 /// Not a program instruction: Phoenix's builder API enables the capability flags of the UserAccount's
 /// cross trader (traderAuthority = the UserAccount PDA, maxPositions 32) and its onboarder co-signs;
-/// the wallet only pays the fee. On mainnet a PDA trader needs this after init_user. Children
-/// inherit the capabilities through sync_parent_to_child in create_grid. Doesn't work on a fork
+/// the wallet only pays the fee. On mainnet a PDA trader needs this after user_initialize. Children
+/// inherit the capabilities through sync_parent_to_child in grid_create. Doesn't work on a fork
 /// (use fork_enable_trader there).
 describe("hgrid", () => {
   it("phoenix_onboard", async () => {
@@ -17,7 +17,7 @@ describe("hgrid", () => {
 
     const trader = await getPhoenixTrader(connection, cross);
     log("Cross trader", trader && { address: cross, flags: trader.flags, isReady: trader.isReady });
-    if (!trader) throw new Error("No cross trader, run init-user first");
+    if (!trader) throw new Error("No cross trader, run user-initialize first");
     if (trader.isReady) return log("Onboarding", "trader is already ready");
 
     const built = await buildPhoenixRegisterIxs(userAccount, wallet.publicKey);

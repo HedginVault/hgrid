@@ -1,15 +1,15 @@
 import { getContext } from "./context";
 import { program, run } from "./setup";
 
-/// Cancels the grid's resting orders and its stop; the position stays (close-position exits it).
+/// Relayer only: places the grid's stored stops once the child holds a position.
 describe("hgrid", () => {
-  it("stop_grid", async () => {
+  it("grid_arm_stops", async () => {
     const { exchange, accounts, requireGrid } = await getContext();
     requireGrid();
 
     const ix = await program.methods
-      .stopGrid()
-      .accountsPartial(accounts.ownerGrid())
+      .gridArmStops()
+      .accountsPartial(accounts.gridArmStops())
       .remainingAccounts(exchange.tail)
       .instruction();
 

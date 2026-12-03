@@ -10,7 +10,7 @@ import { connection, log, program, run } from "./setup";
 const DIRECT = process.env.CLOSE_DIRECT === "true";
 
 describe("hgrid", () => {
-  it("close_position", async () => {
+  it("grid_close_position", async () => {
     const { exchange, market, accounts, requireConfig, requireGrid, user } = await getContext();
     const grid = requireGrid();
     if (!CLOSE_POSITION.worstUsd) throw new Error("Set CLOSE_POSITION.worstUsd in params.ts");
@@ -34,8 +34,11 @@ describe("hgrid", () => {
       : flightAccounts(requireConfig());
 
     const ix = await program.methods
-      .closePosition(new BN(lots.toString()), new BN(usdToTicks(market, CLOSE_POSITION.worstUsd)))
-      .accountsPartial({ ownerGrid: accounts.ownerGrid(), ...flight })
+      .gridClosePosition({
+        lots: new BN(lots.toString()),
+        worstPriceTicks: new BN(usdToTicks(market, CLOSE_POSITION.worstUsd)),
+      })
+      .accountsPartial({ ...accounts.gridClosePosition(), ...flight })
       .remainingAccounts(exchange.tail)
       .instruction();
 

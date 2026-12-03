@@ -7,7 +7,7 @@ import { connection, log, orWallet, program, requireParam, run, wallet } from ".
 
 /// Signed by the program's upgrade authority (checked against ProgramData).
 describe("hgrid", () => {
-  it("initialize_config", async () => {
+  it("config_initialize", async () => {
     requireParam("FLIGHT_BUILDER_AUTHORITY", FLIGHT_BUILDER_AUTHORITY);
     if (CONFIG.feeBps > MAX_FEE_BPS) throw new Error(`CONFIG.feeBps is above ${MAX_FEE_BPS}`);
 
@@ -30,7 +30,7 @@ describe("hgrid", () => {
     log("Args", args);
 
     const ix = await program.methods
-      .initializeConfig(args)
+      .configInitialize(args)
       .accountsPartial({ authority: wallet.publicKey, config: getConfigPda(), programData: getProgramDataPda() })
       .instruction();
 

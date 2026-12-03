@@ -6,15 +6,15 @@ import { log, program, run } from "./setup";
 
 /// Stores the stop prices (0 clears one) and re-arms the child's conditional order when it holds a position.
 describe("hgrid", () => {
-  it("set_stops", async () => {
+  it("grid_set_stops", async () => {
     const { exchange, market, accounts, requireGrid } = await getContext();
     requireGrid();
     const ticks = (usd: number) => new BN(usd ? usdToTicks(market, usd) : 0);
     log("Stops (USD)", STOPS);
 
     const ix = await program.methods
-      .setStops(ticks(STOPS.stopLossUsd), ticks(STOPS.takeProfitUsd))
-      .accountsPartial(accounts.ownerGrid())
+      .gridSetStops({ stopLossTicks: ticks(STOPS.stopLossUsd), takeProfitTicks: ticks(STOPS.takeProfitUsd) })
+      .accountsPartial(accounts.gridSetStops())
       .remainingAccounts(exchange.tail)
       .instruction();
 

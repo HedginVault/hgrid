@@ -4,14 +4,14 @@ import { log, program, run } from "./setup";
 
 /// Relayer only: cancels the grid's orders and marks it Halted with a reason.
 describe("hgrid", () => {
-  it("halt_grid", async () => {
+  it("grid_halt", async () => {
     const { exchange, accounts, requireGrid } = await getContext();
     requireGrid();
     log("Reason", HALT_REASON);
 
     const ix = await program.methods
-      .haltGrid({ [HALT_REASON]: {} } as any)
-      .accountsPartial(accounts.relayerGrid())
+      .gridHalt({ [HALT_REASON]: {} } as any)
+      .accountsPartial(accounts.gridHalt())
       .remainingAccounts(exchange.tail)
       .instruction();
 

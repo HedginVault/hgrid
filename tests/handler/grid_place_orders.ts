@@ -6,7 +6,7 @@ import { log, program, run } from "./setup";
 /// Relayer only (the provider wallet must be in config.relayers). Limit orders at the grid's level
 /// prices and size, through Flight at the grid's fee; more than 5 orders add RequestHeapFrame(262144).
 describe("hgrid", () => {
-  it("place_orders", async () => {
+  it("grid_place_orders", async () => {
     const { exchange, market, accounts, requireGrid } = await getContext();
     const grid = requireGrid();
 
@@ -15,8 +15,8 @@ describe("hgrid", () => {
     log("Orders", levels.map(({ level, side }) => `${side} level ${level} @ $${price(level)}`));
 
     const ix = await program.methods
-      .placeOrders(orders as any)
-      .accountsPartial(accounts.relayerGrid())
+      .gridPlaceOrders(orders as any)
+      .accountsPartial(accounts.gridPlaceOrders())
       .remainingAccounts(exchange.tail)
       .instruction();
 

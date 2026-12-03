@@ -56,7 +56,7 @@ export function userAddresses(owner: PublicKey, childIndex: number, canonicalMin
 export const fetchConfig = () => program.account.protocolConfig.fetchNullable(getConfigPda());
 
 /// Everything a handler needs: Phoenix exchange accounts and tail, the market (from the grid when
-/// it exists), the config, the user's addresses, and the account groups of each instruction family.
+/// it exists), the config, the user's addresses, and the accounts of each instruction.
 export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_INDEX) {
   const exchange = await getPhoenixExchange(connection);
   const market = await getPhoenixMarket(SYMBOL);
@@ -73,11 +73,44 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
   log("Grid", user.grid);
 
   const requireConfig = () => {
-    if (!config) throw new Error("ProtocolConfig not initialized, run initialize-config first");
+    if (!config) throw new Error("ProtocolConfig not initialized, run config-initialize first");
     return config;
   };
 
-  const funds = (signer = wallet.publicKey) => ({
+  // one builder per instruction, accounts in the program's order
+
+  const userInitialize = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    crossTrader: user.cross,
+    userUsdc: user.userUsdc,
+    userCanonical: user.userCanonical,
+    usdcMint: USDC_MINT,
+    canonicalMint: exchange.canonicalMint,
+    phoenix: phoenixAccounts(),
+    tokenProgram: TOKEN_PROGRAM_ID,
+    associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+    systemProgram: SystemProgram.programId,
+  });
+
+  const userDeposit = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    crossTrader: user.cross,
+    ownerUsdc: user.ownerUsdc,
+    userUsdc: user.userUsdc,
+    userCanonical: user.userCanonical,
+    usdcMint: USDC_MINT,
+    canonicalMint: exchange.canonicalMint,
+    globalVault: exchange.globalVault,
+    emberProgram: EMBER_PROGRAM_ID,
+    emberState: EMBER_STATE,
+    emberVault: EMBER_VAULT,
+    phoenix: phoenixAccounts(),
+    tokenProgram: TOKEN_PROGRAM_ID,
+  });
+
+  const userWithdraw = (signer = wallet.publicKey) => ({
     owner: signer,
     userAccount: user.account,
     crossTrader: user.cross,
@@ -96,7 +129,32 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     tokenProgram: TOKEN_PROGRAM_ID,
   });
 
-  const ownerGrid = (signer = wallet.publicKey) => ({
+  const userClaimWithdrawal = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    ownerUsdc: user.ownerUsdc,
+    userUsdc: user.userUsdc,
+    userCanonical: user.userCanonical,
+    usdcMint: USDC_MINT,
+    canonicalMint: exchange.canonicalMint,
+    emberProgram: EMBER_PROGRAM_ID,
+    emberState: EMBER_STATE,
+    emberVault: EMBER_VAULT,
+    globalConfig: PHOENIX_GLOBAL_CONFIGURATION,
+    tokenProgram: TOKEN_PROGRAM_ID,
+  });
+
+  const userClose = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    crossTrader: user.cross,
+    userUsdc: user.userUsdc,
+    userCanonical: user.userCanonical,
+    globalConfig: PHOENIX_GLOBAL_CONFIGURATION,
+    tokenProgram: TOKEN_PROGRAM_ID,
+  });
+
+  const gridCreate = (signer = wallet.publicKey) => ({
     owner: signer,
     config: getConfigPda(),
     userAccount: user.account,
@@ -106,59 +164,92 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     conditionalOrders: user.conditionalOrders,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
+    flight: flightAccounts(requireConfig()),
     systemProgram: SystemProgram.programId,
   });
 
-  const relayerGrid = (relayer = wallet.publicKey) => ({
+  const gridAddMargin = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    grid: user.grid,
+    crossTrader: user.cross,
+    childTrader: user.child,
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+  });
+
+  const gridSetStops = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    grid: user.grid,
+    childTrader: user.child,
+    conditionalOrders: user.conditionalOrders,
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+    systemProgram: SystemProgram.programId,
+  });
+
+  const gridStop = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    grid: user.grid,
+    childTrader: user.child,
+    conditionalOrders: user.conditionalOrders,
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+  });
+
+  /// Without the six optional Flight accounts, which the handler adds (or nulls).
+  const gridClosePosition = (signer = wallet.publicKey) => ({
+    owner: signer,
+    config: getConfigPda(),
+    userAccount: user.account,
+    grid: user.grid,
+    childTrader: user.child,
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+  });
+
+  const gridClose = (signer = wallet.publicKey) => ({
+    owner: signer,
+    userAccount: user.account,
+    grid: user.grid,
+    crossTrader: user.cross,
+    childTrader: user.child,
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+  });
+
+  /// Accounts shared by the relayer instructions.
+  const relayerGrid = (relayer: PublicKey) => ({
     relayer,
     config: getConfigPda(),
     userAccount: user.account,
     grid: user.grid,
     childTrader: user.child,
+  });
+
+  const gridPlaceOrders = (relayer = wallet.publicKey) => ({
+    ...relayerGrid(relayer),
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+    flight: flightAccounts(requireConfig()),
+  });
+
+  const gridCancelOrders = (relayer = wallet.publicKey) => ({
+    ...relayerGrid(relayer),
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+  });
+
+  const gridHalt = gridCancelOrders;
+
+  const gridArmStops = (relayer = wallet.publicKey) => ({
+    ...relayerGrid(relayer),
     conditionalOrders: user.conditionalOrders,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
-    flight: flightAccounts(requireConfig()),
     systemProgram: SystemProgram.programId,
-  });
-
-  const createGrid = (signer = wallet.publicKey) => ({
-    ...ownerGrid(signer),
-    flight: flightAccounts(requireConfig()),
-  });
-
-  const initUser = (signer = wallet.publicKey) => ({
-    owner: signer,
-    userAccount: user.account,
-    crossTrader: user.cross,
-    userUsdc: user.userUsdc,
-    userCanonical: user.userCanonical,
-    usdcMint: USDC_MINT,
-    canonicalMint: exchange.canonicalMint,
-    phoenix: phoenixAccounts(),
-    tokenProgram: TOKEN_PROGRAM_ID,
-    associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
-    systemProgram: SystemProgram.programId,
-  });
-
-  const closeUser = (signer = wallet.publicKey) => ({
-    owner: signer,
-    userAccount: user.account,
-    crossTrader: user.cross,
-    userUsdc: user.userUsdc,
-    userCanonical: user.userCanonical,
-    phoenix: phoenixAccounts(),
-    tokenProgram: TOKEN_PROGRAM_ID,
-  });
-
-  const closeGrid = (signer = wallet.publicKey) => ({
-    owner: signer,
-    userAccount: user.account,
-    grid: user.grid,
-    crossTrader: user.cross,
-    childTrader: user.child,
-    phoenix: phoenixAccounts(),
-    market: marketAccounts(exchange, market),
   });
 
   return {
@@ -169,10 +260,26 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     user,
     grid,
     requireGrid: () => {
-      if (!grid) throw new Error(`No grid at child ${childIndex}, run create-grid first`);
+      if (!grid) throw new Error(`No grid at child ${childIndex}, run grid-create first`);
       return grid;
     },
-    accounts: { funds, ownerGrid, relayerGrid, createGrid, initUser, closeUser, closeGrid },
+    accounts: {
+      userInitialize,
+      userDeposit,
+      userWithdraw,
+      userClaimWithdrawal,
+      userClose,
+      gridCreate,
+      gridAddMargin,
+      gridSetStops,
+      gridStop,
+      gridClosePosition,
+      gridClose,
+      gridPlaceOrders,
+      gridCancelOrders,
+      gridHalt,
+      gridArmStops,
+    },
   };
 }
 
@@ -180,7 +287,7 @@ export type Level = { level: number; side: "bid" | "ask" };
 
 export const toSide = (side: "bid" | "ask") => (side === "bid" ? { bid: {} } : { ask: {} });
 
-/// Level-based place_orders input: `orders` as given, or, when empty, bids on the levels below
+/// Level-based grid_place_orders input: `orders` as given, or, when empty, bids on the levels below
 /// `startLevel` and asks above it, nearest first, at most 12.
 export function gridOrders(orders: Level[], levels: number, startLevel: number) {
   const chosen: Level[] = orders.length

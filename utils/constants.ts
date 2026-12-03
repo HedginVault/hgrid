@@ -10,7 +10,7 @@ export const MIN_CHILD_INDEX = 1;
 export const MAX_CHILD_INDEX = 100;
 export const PAUSE_NEW_GRIDS = 1;
 export const PAUSE_PLACE = 2;
-/// `place_orders` with more than this many orders asks for a larger heap.
+/// `grid_place_orders` with more than this many orders asks for a larger heap.
 export const HEAP_FRAME_ORDER_THRESHOLD = 5;
 export const HEAP_FRAME_BYTES = 256 * 1024;
 

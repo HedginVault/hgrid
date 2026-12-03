@@ -6,7 +6,7 @@ import { log, program, run, wallet } from "./setup";
 /// Admin only. Builder keys are changed together (the state must be Flight's PDA for the authority);
 /// add them to `args` when rotating the builder.
 describe("hgrid", () => {
-  it("update_config", async () => {
+  it("config_update", async () => {
     const args = {
       feeBps: UPDATE_CONFIG.feeBps,
       relayers: UPDATE_CONFIG.relayers
@@ -20,7 +20,7 @@ describe("hgrid", () => {
     log("Args", args);
 
     const ix = await program.methods
-      .updateConfig(args)
+      .configUpdate(args)
       .accountsPartial({ admin: wallet.publicKey, config: getConfigPda() })
       .instruction();
 

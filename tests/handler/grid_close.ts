@@ -1,15 +1,16 @@
 import { getContext } from "./context";
 import { program, run } from "./setup";
 
-/// Relayer only: places the grid's stored stops once the child holds a position.
+/// Needs a stopped grid with no position: sweeps the child's collateral back to the cross account
+/// and closes the Grid (the child stays registered for reuse).
 describe("hgrid", () => {
-  it("arm_stops", async () => {
+  it("grid_close", async () => {
     const { exchange, accounts, requireGrid } = await getContext();
     requireGrid();
 
     const ix = await program.methods
-      .armStops()
-      .accountsPartial(accounts.relayerGrid())
+      .gridClose()
+      .accountsPartial(accounts.gridClose())
       .remainingAccounts(exchange.tail)
       .instruction();
 

@@ -4,14 +4,14 @@ import { log, program, run } from "./setup";
 
 /// Moves USDC from the cross account into the grid's child.
 describe("hgrid", () => {
-  it("add_margin", async () => {
+  it("grid_add_margin", async () => {
     const { exchange, accounts, requireGrid } = await getContext();
     requireGrid();
     log("Amount (USDC)", ADD_MARGIN_USDC);
 
     const ix = await program.methods
-      .addMargin(usdc(ADD_MARGIN_USDC))
-      .accountsPartial(accounts.ownerGrid())
+      .gridAddMargin(usdc(ADD_MARGIN_USDC))
+      .accountsPartial(accounts.gridAddMargin())
       .remainingAccounts(exchange.tail)
       .instruction();
 
