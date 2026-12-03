@@ -47,6 +47,18 @@ impl User {
     }
 }
 
+/// ComputeBudget `RequestHeapFrame`: hgrid's allocator grows past 32 KiB only when asked (more
+/// than about five orders in one `place_orders`).
+pub fn heap_frame_ix(bytes: u32) -> Instruction {
+    let mut data = vec![1];
+    data.extend_from_slice(&bytes.to_le_bytes());
+    Instruction {
+        program_id: Pubkey::from_str_const("ComputeBudget111111111111111111111111111111"),
+        accounts: vec![],
+        data,
+    }
+}
+
 pub fn config_address() -> Pubkey {
     Pubkey::find_program_address(&[b"config"], &HGRID_PROGRAM_ID).0
 }
@@ -544,7 +556,7 @@ impl HgridHarness {
             .map(|(level, side)| PlaceOrder { level: *level, side: *side })
             .collect();
         let ix = self.relayer_ix(user, RELAYER, index, symbol, ixs::PlaceOrders { orders });
-        self.send(&[ix], RELAYER)
+        self.send(&[heap_frame_ix(256 * 1024), ix], RELAYER)
     }
 
     pub fn cancel_all(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {

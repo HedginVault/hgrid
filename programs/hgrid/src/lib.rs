@@ -2,6 +2,7 @@
 //! grid's orders, at the grid's prices and size only; the owner alone moves funds and can always
 //! exit. See docs/accounts.md and docs/lifecycle.md.
 pub mod constants;
+mod heap;
 pub mod error;
 pub mod events;
 pub mod grid_math;

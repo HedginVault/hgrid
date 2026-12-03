@@ -400,6 +400,32 @@ impl HgridHarness {
         (book.num_bids(), book.num_asks())
     }
 
+    /// Resting orders on `symbol` as `(is_bid, price_ticks, base_lots_remaining)`.
+    pub fn book_orders(&self, symbol: &str) -> Vec<(bool, u64, u64)> {
+        let data = self.ctx.account_data(&self.market(symbol).orderbook);
+        let mut aligned = vec![0u64; data.len().div_ceil(8)];
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut aligned);
+        bytes[..data.len()].copy_from_slice(&data);
+        let book = phoenix_rise_accounts::orderbook::Orderbook::try_from_account_bytes(
+            &bytes[..data.len()],
+        )
+        .unwrap();
+        let mut orders: Vec<_> = book
+            .bid_orders()
+            .map(|entry| (true, entry))
+            .chain(book.ask_orders().map(|entry| (false, entry)))
+            .map(|(bid, entry)| {
+                (
+                    bid,
+                    entry.price_in_ticks().as_inner(),
+                    entry.num_base_lots_remaining().as_inner(),
+                )
+            })
+            .collect();
+        orders.sort();
+        orders
+    }
+
     /// The fixture taker crosses the book with an IOC of `lots` at any price.
     pub fn taker_market_order(
         &mut self,
