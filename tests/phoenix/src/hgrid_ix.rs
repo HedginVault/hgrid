@@ -5,8 +5,9 @@ use anchor_lang::{
     AccountDeserialize, InstructionData, ToAccountMetas,
 };
 use ::hgrid::{
-    accounts as acc, instruction as ixs, CancelArg, CreateGridArgs, Grid, GridMode, HaltReason,
-    InitConfigArgs, PlaceOrder, ProtocolConfig, Side, UpdateConfigArgs, UserAccount,
+    accounts as acc, instruction as ixs, CancelArg, ConfigInitializeArgs, ConfigUpdateArgs, Grid,
+    GridClosePositionArgs, GridCreateArgs, GridMode, GridSetStopsArgs, HaltReason, PlaceOrder,
+    ProtocolConfig, Side, UserAccount,
 };
 use phoenix_cpi::{
     conditional_orders_address, trader_address, EMBER_PROGRAM_ID, EMBER_STATE, EMBER_VAULT,
@@ -48,7 +49,7 @@ impl User {
 }
 
 /// ComputeBudget `RequestHeapFrame`: hgrid's allocator grows past 32 KiB only when asked (more
-/// than about five orders in one `place_orders`).
+/// than about five orders in one `grid_place_orders`).
 pub fn heap_frame_ix(bytes: u32) -> Instruction {
     let mut data = vec![1];
     data.extend_from_slice(&bytes.to_le_bytes());
@@ -90,8 +91,8 @@ pub fn has_log(result: &TxResult, needle: &str) -> bool {
 }
 
 /// Neutral SOL grid around $150: levels $145..$155 by $1, 1 SOL a level, start in the middle.
-pub fn sol_args(h: &HgridHarness, child_index: u8, mode: GridMode, margin: u64) -> CreateGridArgs {
-    CreateGridArgs {
+pub fn sol_args(h: &HgridHarness, child_index: u8, mode: GridMode, margin: u64) -> GridCreateArgs {
+    GridCreateArgs {
         child_index,
         margin_amount: margin,
         mode,
@@ -113,8 +114,8 @@ impl HgridHarness {
     /// Harness with hgrid's config initialized: fee 5 bps, one relayer, the fixture builder.
     pub fn with_config() -> Self {
         let mut h = Self::without_config();
-        let result = h.initialize_config(ADMIN, FEE_BPS);
-        ok("initialize_config", &result);
+        let result = h.config_initialize(ADMIN, FEE_BPS);
+        ok("config_initialize", &result);
         h
     }
 
@@ -148,21 +149,23 @@ impl HgridHarness {
         self.ctx.signer_pubkey(seed)
     }
 
-    pub fn initialize_config(&mut self, signer_seed: &str, fee_bps: u16) -> TxResult {
+    // Admin
+
+    pub fn config_initialize(&mut self, signer_seed: &str, fee_bps: u16) -> TxResult {
         let authority = self.signer(signer_seed);
         let program_data =
             Pubkey::find_program_address(&[HGRID_PROGRAM_ID.as_ref()], &BPF_LOADER_UPGRADEABLE).0;
         let relayer = self.signer(RELAYER);
         let ix = program_ix(
             HGRID_PROGRAM_ID,
-            acc::InitializeConfig {
+            acc::ConfigInitialize {
                 authority,
                 config: config_address(),
                 program_data,
                 system_program: SYSTEM_PROGRAM,
             },
-            ixs::InitializeConfig {
-                args: InitConfigArgs {
+            ixs::ConfigInitialize {
+                args: ConfigInitializeArgs {
                     admin: self.signer(ADMIN),
                     relayers: [relayer, Pubkey::default(), Pubkey::default(), Pubkey::default()],
                     fee_bps,
@@ -175,22 +178,22 @@ impl HgridHarness {
         self.send(&[ix], signer_seed)
     }
 
-    pub fn update_config(&mut self, signer_seed: &str, args: UpdateConfigArgs) -> TxResult {
+    pub fn config_update(&mut self, signer_seed: &str, args: ConfigUpdateArgs) -> TxResult {
         let ix = program_ix(
             HGRID_PROGRAM_ID,
-            acc::AdminOnly {
+            acc::ConfigUpdate {
                 admin: self.signer(signer_seed),
                 config: config_address(),
             },
-            ixs::UpdateConfig { args },
+            ixs::ConfigUpdate { args },
         );
         self.send(&[ix], signer_seed)
     }
 
     pub fn set_paused(&mut self, paused: u8) {
-        let result = self.update_config(
+        let result = self.config_update(
             ADMIN,
-            UpdateConfigArgs {
+            ConfigUpdateArgs {
                 paused: Some(paused),
                 ..Default::default()
             },
@@ -198,26 +201,26 @@ impl HgridHarness {
         ok("pause", &result);
     }
 
-    pub fn propose_admin(&mut self, signer_seed: &str, new_admin: Pubkey) -> TxResult {
+    pub fn admin_propose(&mut self, signer_seed: &str, new_admin: Pubkey) -> TxResult {
         let ix = program_ix(
             HGRID_PROGRAM_ID,
-            acc::AdminOnly {
+            acc::AdminPropose {
                 admin: self.signer(signer_seed),
                 config: config_address(),
             },
-            ixs::ProposeAdmin { new_admin },
+            ixs::AdminPropose { new_admin },
         );
         self.send(&[ix], signer_seed)
     }
 
-    pub fn accept_admin(&mut self, signer_seed: &str) -> TxResult {
+    pub fn admin_accept(&mut self, signer_seed: &str) -> TxResult {
         let ix = program_ix(
             HGRID_PROGRAM_ID,
-            acc::AcceptAdmin {
-                new_admin: self.signer(signer_seed),
+            acc::AdminAccept {
+                pending_admin: self.signer(signer_seed),
                 config: config_address(),
             },
-            ixs::AcceptAdmin {},
+            ixs::AdminAccept {},
         );
         self.send(&[ix], signer_seed)
     }
@@ -293,7 +296,7 @@ impl HgridHarness {
         self.warp(COOLDOWN_SLOTS + 1, 150.0);
     }
 
-    // owner: account and funds
+    // User
 
     /// A new wallet, its ATAs, `usdc` minted into its USDC ATA. No UserAccount yet.
     pub fn new_wallet(&mut self, usdc: u64) -> User {
@@ -316,16 +319,16 @@ impl HgridHarness {
     /// A wallet with a UserAccount and `usdc` deposited into its cross account.
     pub fn new_user(&mut self, usdc: u64) -> User {
         let user = self.new_wallet(usdc);
-        ok("init_user", &self.init_user(&user));
+        ok("user_initialize", &self.user_initialize(&user));
         if usdc > 0 {
-            ok("deposit", &self.deposit(&user, usdc));
+            ok("user_deposit", &self.user_deposit(&user, usdc));
         }
         user
     }
 
-    pub fn init_user(&mut self, user: &User) -> TxResult {
+    pub fn user_initialize(&mut self, user: &User) -> TxResult {
         let ix = self.hgrid_ix(
-            acc::InitUser {
+            acc::UserInitialize {
                 owner: user.key,
                 user_account: user.account,
                 cross_trader: user.cross,
@@ -338,94 +341,112 @@ impl HgridHarness {
                 associated_token_program: ASSOCIATED_TOKEN_PROGRAM,
                 system_program: SYSTEM_PROGRAM,
             },
-            ixs::InitUser {},
+            ixs::UserInitialize {},
             false,
         );
         self.send(&[ix], &user.seed)
     }
 
-    fn funds_accounts(&self, user: &User, signer: &Pubkey) -> acc::Funds {
-        acc::Funds {
-            owner: *signer,
-            user_account: user.account,
-            cross_trader: user.cross,
-            owner_usdc: user.usdc,
-            user_usdc: ata(&user.account, &USDC_MINT),
-            user_canonical: ata(&user.account, &self.exchange.canonical_mint),
-            usdc_mint: USDC_MINT,
-            canonical_mint: self.exchange.canonical_mint,
-            global_vault: self.exchange.global_vault,
-            perp_asset_map: self.exchange.perp_asset_map,
-            withdraw_queue: self.exchange.withdraw_queue,
-            ember_program: EMBER_PROGRAM_ID,
-            ember_state: EMBER_STATE,
-            ember_vault: EMBER_VAULT,
-            phoenix: self.phoenix_accounts(),
-            token_program: TOKEN_PROGRAM,
-        }
-    }
-
-    pub fn deposit(&mut self, user: &User, amount: u64) -> TxResult {
+    /// `user_deposit` signed by `signer_seed`.
+    pub fn user_deposit_as(&mut self, user: &User, signer_seed: &str, amount: u64) -> TxResult {
         let ix = self.hgrid_ix(
-            self.funds_accounts(user, &user.key),
-            ixs::Deposit { amount },
-            true,
-        );
-        self.send(&[ix], &user.seed)
-    }
-
-    /// `deposit` signed by `signer_seed` instead of the owner.
-    pub fn deposit_as(&mut self, user: &User, signer_seed: &str, amount: u64) -> TxResult {
-        let signer = self.signer(signer_seed);
-        let ix = self.hgrid_ix(
-            self.funds_accounts(user, &signer),
-            ixs::Deposit { amount },
+            acc::UserDeposit {
+                owner: self.signer(signer_seed),
+                user_account: user.account,
+                cross_trader: user.cross,
+                owner_usdc: user.usdc,
+                user_usdc: ata(&user.account, &USDC_MINT),
+                user_canonical: ata(&user.account, &self.exchange.canonical_mint),
+                usdc_mint: USDC_MINT,
+                canonical_mint: self.exchange.canonical_mint,
+                global_vault: self.exchange.global_vault,
+                ember_program: EMBER_PROGRAM_ID,
+                ember_state: EMBER_STATE,
+                ember_vault: EMBER_VAULT,
+                phoenix: self.phoenix_accounts(),
+                token_program: TOKEN_PROGRAM,
+            },
+            ixs::UserDeposit { amount },
             true,
         );
         self.send(&[ix], signer_seed)
     }
 
-    pub fn withdraw(&mut self, user: &User, amount: u64) -> TxResult {
-        let ix = self.hgrid_ix(
-            self.funds_accounts(user, &user.key),
-            ixs::Withdraw { amount },
-            true,
-        );
-        self.send(&[ix], &user.seed)
+    pub fn user_deposit(&mut self, user: &User, amount: u64) -> TxResult {
+        self.user_deposit_as(user, &user.seed.clone(), amount)
     }
 
-    pub fn claim_withdrawal(&mut self, user: &User) -> TxResult {
+    pub fn user_withdraw(&mut self, user: &User, amount: u64) -> TxResult {
         let ix = self.hgrid_ix(
-            self.funds_accounts(user, &user.key),
-            ixs::ClaimWithdrawal {},
-            true,
-        );
-        self.send(&[ix], &user.seed)
-    }
-
-    pub fn close_user(&mut self, user: &User) -> TxResult {
-        let ix = self.hgrid_ix(
-            acc::CloseUser {
+            acc::UserWithdraw {
                 owner: user.key,
                 user_account: user.account,
                 cross_trader: user.cross,
+                owner_usdc: user.usdc,
                 user_usdc: ata(&user.account, &USDC_MINT),
                 user_canonical: ata(&user.account, &self.exchange.canonical_mint),
+                usdc_mint: USDC_MINT,
+                canonical_mint: self.exchange.canonical_mint,
+                global_vault: self.exchange.global_vault,
+                perp_asset_map: self.exchange.perp_asset_map,
+                withdraw_queue: self.exchange.withdraw_queue,
+                ember_program: EMBER_PROGRAM_ID,
+                ember_state: EMBER_STATE,
+                ember_vault: EMBER_VAULT,
                 phoenix: self.phoenix_accounts(),
                 token_program: TOKEN_PROGRAM,
             },
-            ixs::CloseUser {},
+            ixs::UserWithdraw { amount },
+            true,
+        );
+        self.send(&[ix], &user.seed)
+    }
+
+    pub fn user_claim_withdrawal(&mut self, user: &User) -> TxResult {
+        let ix = self.hgrid_ix(
+            acc::UserClaimWithdrawal {
+                owner: user.key,
+                user_account: user.account,
+                owner_usdc: user.usdc,
+                user_usdc: ata(&user.account, &USDC_MINT),
+                user_canonical: ata(&user.account, &self.exchange.canonical_mint),
+                usdc_mint: USDC_MINT,
+                canonical_mint: self.exchange.canonical_mint,
+                ember_program: EMBER_PROGRAM_ID,
+                ember_state: EMBER_STATE,
+                ember_vault: EMBER_VAULT,
+                global_config: PHOENIX_GLOBAL_CONFIGURATION,
+                token_program: TOKEN_PROGRAM,
+            },
+            ixs::UserClaimWithdrawal {},
             false,
         );
         self.send(&[ix], &user.seed)
     }
 
-    // owner: grids
+    pub fn user_close(&mut self, user: &User) -> TxResult {
+        let ix = self.hgrid_ix(
+            acc::UserClose {
+                owner: user.key,
+                user_account: user.account,
+                cross_trader: user.cross,
+                user_usdc: ata(&user.account, &USDC_MINT),
+                user_canonical: ata(&user.account, &self.exchange.canonical_mint),
+                global_config: PHOENIX_GLOBAL_CONFIGURATION,
+                token_program: TOKEN_PROGRAM,
+            },
+            ixs::UserClose {},
+            false,
+        );
+        self.send(&[ix], &user.seed)
+    }
 
-    pub fn create_grid_ix(&self, user: &User, symbol: &str, args: CreateGridArgs) -> Instruction {
+    // Grid owner
+
+    pub fn grid_create_ix(&self, user: &User, symbol: &str, args: GridCreateArgs) -> Instruction {
         let child = user.child(args.child_index);
         self.hgrid_ix(
-            acc::CreateGrid {
+            acc::GridCreate {
                 owner: user.key,
                 config: config_address(),
                 user_account: user.account,
@@ -438,36 +459,102 @@ impl HgridHarness {
                 flight: self.flight_accounts(),
                 system_program: SYSTEM_PROGRAM,
             },
-            ixs::CreateGrid { args },
+            ixs::GridCreate { args },
             true,
         )
     }
 
-    pub fn create_grid(&mut self, user: &User, symbol: &str, args: CreateGridArgs) -> TxResult {
-        let ix = self.create_grid_ix(user, symbol, args);
+    pub fn grid_create(&mut self, user: &User, symbol: &str, args: GridCreateArgs) -> TxResult {
+        let ix = self.grid_create_ix(user, symbol, args);
         self.send(&[ix], &user.seed)
     }
 
-    fn owner_grid_accounts(&self, user: &User, signer: &Pubkey, index: u8, symbol: &str) -> acc::OwnerGrid {
-        let child = user.child(index);
-        acc::OwnerGrid {
-            owner: *signer,
-            config: config_address(),
-            user_account: user.account,
-            grid: user.grid(index),
-            cross_trader: user.cross,
-            child_trader: child,
-            conditional_orders: conditional_orders_address(&child),
-            phoenix: self.phoenix_accounts(),
-            market: self.market_accounts(symbol),
-            system_program: SYSTEM_PROGRAM,
-        }
+    /// `grid_add_margin` on `user`'s grid `index`, signed by `signer_seed`.
+    pub fn grid_add_margin_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str, amount: u64) -> Instruction {
+        self.hgrid_ix(
+            acc::GridAddMargin {
+                owner: self.signer(signer_seed),
+                user_account: user.account,
+                grid: user.grid(index),
+                cross_trader: user.cross,
+                child_trader: user.child(index),
+                phoenix: self.phoenix_accounts(),
+                market: self.market_accounts(symbol),
+            },
+            ixs::GridAddMargin { amount },
+            true,
+        )
     }
 
-    /// `close_position` signed by `signer_seed`; `with_flight` passes Flight's accounts (builder
-    /// fee charged), otherwise the IOC goes straight to Phoenix.
+    pub fn grid_add_margin(&mut self, user: &User, index: u8, symbol: &str, amount: u64) -> TxResult {
+        let ix = self.grid_add_margin_ix(user, &user.seed.clone(), index, symbol, amount);
+        self.send(&[ix], &user.seed)
+    }
+
+    /// `grid_set_stops` on `user`'s grid `index`, signed by `signer_seed`.
+    pub fn grid_set_stops_ix(
+        &self,
+        user: &User,
+        signer_seed: &str,
+        index: u8,
+        symbol: &str,
+        stop_loss_ticks: u64,
+        take_profit_ticks: u64,
+    ) -> Instruction {
+        let child = user.child(index);
+        self.hgrid_ix(
+            acc::GridSetStops {
+                owner: self.signer(signer_seed),
+                user_account: user.account,
+                grid: user.grid(index),
+                child_trader: child,
+                conditional_orders: conditional_orders_address(&child),
+                phoenix: self.phoenix_accounts(),
+                market: self.market_accounts(symbol),
+                system_program: SYSTEM_PROGRAM,
+            },
+            ixs::GridSetStops {
+                args: GridSetStopsArgs {
+                    stop_loss_ticks,
+                    take_profit_ticks,
+                },
+            },
+            true,
+        )
+    }
+
+    pub fn grid_set_stops(&mut self, user: &User, index: u8, symbol: &str, stop_loss_ticks: u64, take_profit_ticks: u64) -> TxResult {
+        let ix = self.grid_set_stops_ix(user, &user.seed.clone(), index, symbol, stop_loss_ticks, take_profit_ticks);
+        self.send(&[ix], &user.seed)
+    }
+
+    /// `grid_stop` on `user`'s grid `index`, signed by `signer_seed`.
+    pub fn grid_stop_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str) -> Instruction {
+        let child = user.child(index);
+        self.hgrid_ix(
+            acc::GridStop {
+                owner: self.signer(signer_seed),
+                user_account: user.account,
+                grid: user.grid(index),
+                child_trader: child,
+                conditional_orders: conditional_orders_address(&child),
+                phoenix: self.phoenix_accounts(),
+                market: self.market_accounts(symbol),
+            },
+            ixs::GridStop {},
+            true,
+        )
+    }
+
+    pub fn grid_stop(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
+        let ix = self.grid_stop_ix(user, &user.seed.clone(), index, symbol);
+        self.send(&[ix], &user.seed)
+    }
+
+    /// `grid_close_position` signed by `signer_seed`; `with_flight` passes Flight's accounts
+    /// (builder fee charged), otherwise the IOC goes straight to Phoenix.
     #[allow(clippy::too_many_arguments)]
-    pub fn close_position_ix(
+    pub fn grid_close_position_ix(
         &self,
         user: &User,
         signer_seed: &str,
@@ -477,11 +564,16 @@ impl HgridHarness {
         worst_price_ticks: u64,
         with_flight: bool,
     ) -> Instruction {
-        let signer = self.signer(signer_seed);
         let flight = self.flight_accounts();
         let some = |key: Pubkey| with_flight.then_some(key);
-        let accounts = acc::ClosePosition {
-            owner_grid: self.owner_grid_accounts(user, &signer, index, symbol),
+        let accounts = acc::GridClosePosition {
+            owner: self.signer(signer_seed),
+            config: config_address(),
+            user_account: user.account,
+            grid: user.grid(index),
+            child_trader: user.child(index),
+            phoenix: self.phoenix_accounts(),
+            market: self.market_accounts(symbol),
             flight_program: some(flight.flight_program),
             flight_global_state: some(flight.flight_global_state),
             builder_authority: some(flight.builder_authority),
@@ -489,54 +581,29 @@ impl HgridHarness {
             builder_state: some(flight.builder_state),
             hawkeye_program: some(flight.hawkeye_program),
         };
-        self.hgrid_ix(accounts, ixs::ClosePosition { lots, worst_price_ticks }, true)
-    }
-
-    /// `close_position` without Flight: no builder fee.
-    pub fn close_position_direct(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
-        let ix = self.close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, false);
-        self.send(&[ix], &user.seed)
-    }
-
-    /// An owner-grid instruction (`add_margin`, `set_stops`, `stop_grid`) on
-    /// `user`'s grid `index`, signed by `signer_seed`.
-    pub fn owner_grid_ix(
-        &self,
-        user: &User,
-        signer_seed: &str,
-        index: u8,
-        symbol: &str,
-        data: impl InstructionData,
-    ) -> Instruction {
-        let signer = self.signer(signer_seed);
-        self.hgrid_ix(self.owner_grid_accounts(user, &signer, index, symbol), data, true)
-    }
-
-    pub fn owner_grid(&mut self, user: &User, index: u8, symbol: &str, data: impl InstructionData) -> TxResult {
-        let ix = self.owner_grid_ix(user, &user.seed.clone(), index, symbol, data);
-        self.send(&[ix], &user.seed)
-    }
-
-    pub fn stop_grid(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
-        self.owner_grid(user, index, symbol, ixs::StopGrid {})
-    }
-
-    pub fn close_position(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
-        let ix = self.close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, true);
-        self.send(&[ix], &user.seed)
-    }
-
-    pub fn set_stops(&mut self, user: &User, index: u8, symbol: &str, stop_loss_ticks: u64, take_profit_ticks: u64) -> TxResult {
-        self.owner_grid(user, index, symbol, ixs::SetStops { stop_loss_ticks, take_profit_ticks })
-    }
-
-    pub fn add_margin(&mut self, user: &User, index: u8, symbol: &str, amount: u64) -> TxResult {
-        self.owner_grid(user, index, symbol, ixs::AddMargin { amount })
-    }
-
-    pub fn close_grid_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str) -> Instruction {
         self.hgrid_ix(
-            acc::CloseGrid {
+            accounts,
+            ixs::GridClosePosition {
+                args: GridClosePositionArgs { lots, worst_price_ticks },
+            },
+            true,
+        )
+    }
+
+    pub fn grid_close_position(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
+        let ix = self.grid_close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, true);
+        self.send(&[ix], &user.seed)
+    }
+
+    /// `grid_close_position` without Flight: no builder fee.
+    pub fn grid_close_position_direct(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
+        let ix = self.grid_close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, false);
+        self.send(&[ix], &user.seed)
+    }
+
+    pub fn grid_close_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str) -> Instruction {
+        self.hgrid_ix(
+            acc::GridClose {
                 owner: self.signer(signer_seed),
                 user_account: user.account,
                 grid: user.grid(index),
@@ -545,29 +612,84 @@ impl HgridHarness {
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
             },
-            ixs::CloseGrid {},
+            ixs::GridClose {},
             true,
         )
     }
 
-    pub fn close_grid(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
-        let ix = self.close_grid_ix(user, &user.seed.clone(), index, symbol);
+    pub fn grid_close(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
+        let ix = self.grid_close_ix(user, &user.seed.clone(), index, symbol);
         self.send(&[ix], &user.seed)
     }
 
-    // relayer
+    // Relayer
 
-    pub fn relayer_ix(
-        &self,
-        user: &User,
-        signer_seed: &str,
-        index: u8,
-        symbol: &str,
-        data: impl InstructionData,
-    ) -> Instruction {
+    /// `grid_place_orders` on `user`'s grid `index`, signed by `signer_seed`.
+    pub fn grid_place_orders_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str, orders: &[(u16, Side)]) -> Instruction {
+        let orders = orders
+            .iter()
+            .map(|(level, side)| PlaceOrder { level: *level, side: *side })
+            .collect();
+        self.hgrid_ix(
+            acc::GridPlaceOrders {
+                relayer: self.signer(signer_seed),
+                config: config_address(),
+                user_account: user.account,
+                grid: user.grid(index),
+                child_trader: user.child(index),
+                phoenix: self.phoenix_accounts(),
+                market: self.market_accounts(symbol),
+                flight: self.flight_accounts(),
+            },
+            ixs::GridPlaceOrders { orders },
+            true,
+        )
+    }
+
+    pub fn grid_place_orders(&mut self, user: &User, index: u8, symbol: &str, orders: &[(u16, Side)]) -> TxResult {
+        let ix = self.grid_place_orders_ix(user, RELAYER, index, symbol, orders);
+        self.send(&[heap_frame_ix(256 * 1024), ix], RELAYER)
+    }
+
+    pub fn grid_cancel_orders(&mut self, user: &User, index: u8, symbol: &str, mode: CancelArg) -> TxResult {
+        let ix = self.hgrid_ix(
+            acc::GridCancelOrders {
+                relayer: self.signer(RELAYER),
+                config: config_address(),
+                user_account: user.account,
+                grid: user.grid(index),
+                child_trader: user.child(index),
+                phoenix: self.phoenix_accounts(),
+                market: self.market_accounts(symbol),
+            },
+            ixs::GridCancelOrders { mode },
+            true,
+        );
+        self.send(&[ix], RELAYER)
+    }
+
+    pub fn grid_halt(&mut self, user: &User, index: u8, symbol: &str, reason: HaltReason) -> TxResult {
+        let ix = self.hgrid_ix(
+            acc::GridHalt {
+                relayer: self.signer(RELAYER),
+                config: config_address(),
+                user_account: user.account,
+                grid: user.grid(index),
+                child_trader: user.child(index),
+                phoenix: self.phoenix_accounts(),
+                market: self.market_accounts(symbol),
+            },
+            ixs::GridHalt { reason },
+            true,
+        );
+        self.send(&[ix], RELAYER)
+    }
+
+    /// `grid_arm_stops` on `user`'s grid `index`, signed by `signer_seed`.
+    pub fn grid_arm_stops_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str) -> Instruction {
         let child = user.child(index);
         self.hgrid_ix(
-            acc::RelayerGrid {
+            acc::GridArmStops {
                 relayer: self.signer(signer_seed),
                 config: config_address(),
                 user_account: user.account,
@@ -576,35 +698,15 @@ impl HgridHarness {
                 conditional_orders: conditional_orders_address(&child),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
-                flight: self.flight_accounts(),
                 system_program: SYSTEM_PROGRAM,
             },
-            data,
+            ixs::GridArmStops {},
             true,
         )
     }
 
-    pub fn place_orders(&mut self, user: &User, index: u8, symbol: &str, orders: &[(u16, Side)]) -> TxResult {
-        let orders = orders
-            .iter()
-            .map(|(level, side)| PlaceOrder { level: *level, side: *side })
-            .collect();
-        let ix = self.relayer_ix(user, RELAYER, index, symbol, ixs::PlaceOrders { orders });
-        self.send(&[heap_frame_ix(256 * 1024), ix], RELAYER)
-    }
-
-    pub fn cancel_all(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
-        let ix = self.relayer_ix(user, RELAYER, index, symbol, ixs::CancelOrders { mode: CancelArg::All });
-        self.send(&[ix], RELAYER)
-    }
-
-    pub fn halt_grid(&mut self, user: &User, index: u8, symbol: &str, reason: HaltReason) -> TxResult {
-        let ix = self.relayer_ix(user, RELAYER, index, symbol, ixs::HaltGrid { reason });
-        self.send(&[ix], RELAYER)
-    }
-
-    pub fn arm_stops(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
-        let ix = self.relayer_ix(user, RELAYER, index, symbol, ixs::ArmStops {});
+    pub fn grid_arm_stops(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
+        let ix = self.grid_arm_stops_ix(user, RELAYER, index, symbol);
         self.send(&[ix], RELAYER)
     }
 

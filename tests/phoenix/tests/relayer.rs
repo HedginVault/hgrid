@@ -1,4 +1,4 @@
-//! Task 9: relayer place, cancel, halt and arm_stops.
+//! Task 9: relayer place, cancel, halt and grid_arm_stops.
 use hgrid::{constants::pause, GridMode, GridStatus, HaltReason, Side::*};
 use hgrid_phoenix_tests::*;
 use phoenix_cpi::PhoenixSide;
@@ -11,19 +11,19 @@ fn grid(mode: GridMode) -> (HgridHarness, User) {
 
 fn grid_with(
     mode: GridMode,
-    edit: impl FnOnce(&HgridHarness, &mut hgrid::CreateGridArgs),
+    edit: impl FnOnce(&HgridHarness, &mut hgrid::GridCreateArgs),
 ) -> (HgridHarness, User) {
     let mut h = HgridHarness::with_config();
     let user = h.new_user(10_000 * USDC);
     let mut args = sol_args(&h, 1, mode, MARGIN);
     edit(&h, &mut args);
-    ok("create", &h.create_grid(&user, SOL, args));
+    ok("create", &h.grid_create(&user, SOL, args));
     (h, user)
 }
 
 /// Levels at $145.90 + k: level 4 ($149.90) sits just under the fixture's spline, so a taker
 /// sell capped there fills the grid's bid rather than the spline.
-fn near_spread(h: &HgridHarness, args: &mut hgrid::CreateGridArgs) {
+fn near_spread(h: &HgridHarness, args: &mut hgrid::GridCreateArgs) {
     args.lower_ticks = h.price_ticks(SOL, 145.9);
 }
 
@@ -58,12 +58,12 @@ fn place_neutral_ladder() {
     let before = h.book_orders(SOL);
 
     let buys: Vec<_> = (0..5).map(|level| (level, Bid)).collect();
-    let result = h.place_orders(&user, 1, SOL, &buys);
+    let result = h.grid_place_orders(&user, 1, SOL, &buys);
     ok("buys", &result);
     assert!(has_log(&result, "Phoenix Flight: Proxy"));
-    println!("place_orders x5 cu={}", compute_units(&result));
+    println!("grid_place_orders x5 cu={}", compute_units(&result));
     let sells: Vec<_> = (6..=10).map(|level| (level, Ask)).collect();
-    ok("sells", &h.place_orders(&user, 1, SOL, &sells));
+    ok("sells", &h.grid_place_orders(&user, 1, SOL, &sells));
 
     let mut expected: Vec<_> = (0..5)
         .map(|level| (true, price(&h, &user, level), 100))
@@ -81,11 +81,11 @@ fn twelve_orders_per_call() {
     let mut orders: Vec<_> = (0..5).map(|level| (level, Bid)).collect();
     orders.extend((6..=10).map(|level| (level, Ask)));
     orders.extend([(0, Bid), (10, Ask)]);
-    let result = h.place_orders(&user, 1, SOL, &orders);
+    let result = h.grid_place_orders(&user, 1, SOL, &orders);
     ok("12 orders", &result);
-    println!("place_orders x12 cu={}", compute_units(&result));
+    println!("grid_place_orders x12 cu={}", compute_units(&result));
     orders.push((1, Bid));
-    err("13 orders", &h.place_orders(&user, 1, SOL, &orders), "InvalidGridParams");
+    err("13 orders", &h.grid_place_orders(&user, 1, SOL, &orders), "InvalidGridParams");
 }
 
 /// A taker fills the grid's buy at level 4; the relayer counters at level 5. The maker fill pays
@@ -95,14 +95,14 @@ fn twelve_orders_per_call() {
 fn fill_and_counter() {
     let (mut h, user) = grid_with(GridMode::Neutral, near_spread);
     h.past_cooldown();
-    ok("buy at 4", &h.place_orders(&user, 1, SOL, &[(4, Bid)]));
+    ok("buy at 4", &h.grid_place_orders(&user, 1, SOL, &[(4, Bid)]));
     let builder_before = h.builder_collateral();
 
     let fill = h.taker_ioc(SOL, PhoenixSide::Ask, 100, Some(price(&h, &user, 4)));
     ok("taker fills the buy", &fill);
 
     let before = h.book_orders(SOL);
-    let result = h.place_orders(&user, 1, SOL, &[(5, Ask)]);
+    let result = h.grid_place_orders(&user, 1, SOL, &[(5, Ask)]);
     ok("counter sell at 5", &result);
     assert!(has_log(&result, "Phoenix Flight: Proxy"));
     assert_eq!(position(&h, &user), 100, "the maker fill settled before the band read");
@@ -118,7 +118,7 @@ fn fill_and_counter() {
 fn level_above_n_rejected() {
     let (mut h, user) = grid(GridMode::Neutral);
     let before = h.book_orders(SOL);
-    err("level 11", &h.place_orders(&user, 1, SOL, &[(11, Ask)]), "LevelOutOfRange");
+    err("level 11", &h.grid_place_orders(&user, 1, SOL, &[(11, Ask)]), "LevelOutOfRange");
     assert_eq!(h.book_orders(SOL), before);
 }
 
@@ -130,7 +130,7 @@ fn crossing_order_fills_inside_band() {
     h.past_cooldown();
     let before = h.book_orders(SOL);
     let builder_before = h.builder_collateral();
-    let result = h.place_orders(&user, 1, SOL, &[(0, Ask)]);
+    let result = h.grid_place_orders(&user, 1, SOL, &[(0, Ask)]);
     ok("sell below the market", &result);
     assert!(has_log(&result, "collected fee"), "Flight charged the taker fill");
     assert!(h.builder_collateral() > builder_before);
@@ -157,25 +157,17 @@ fn band_exceeded_rejected() {
     let before = h.book_orders(SOL);
     err(
         "buy past the band",
-        &h.place_orders(&user, 1, SOL, &[(0, Bid)]),
+        &h.grid_place_orders(&user, 1, SOL, &[(0, Bid)]),
         "PositionBandExceeded",
     );
     assert_eq!(h.book_orders(SOL), before);
-    ok("a sell is fine", &h.place_orders(&user, 1, SOL, &[(10, Ask)]));
+    ok("a sell is fine", &h.grid_place_orders(&user, 1, SOL, &[(10, Ask)]));
 }
 
 #[test]
 fn non_relayer_rejected() {
     let (mut h, user) = grid(GridMode::Neutral);
-    let ix = h.relayer_ix(
-        &user,
-        &user.seed,
-        1,
-        SOL,
-        hgrid::instruction::PlaceOrders {
-            orders: vec![hgrid::PlaceOrder { level: 0, side: Bid }],
-        },
-    );
+    let ix = h.grid_place_orders_ix(&user, &user.seed, 1, SOL, &[(0, Bid)]);
     err("owner as relayer", &h.send(&[ix], &user.seed), "NotRelayer");
 }
 
@@ -183,24 +175,24 @@ fn non_relayer_rejected() {
 fn paused_place_rejected() {
     let (mut h, user) = grid(GridMode::Neutral);
     h.set_paused(pause::PLACE);
-    err("paused", &h.place_orders(&user, 1, SOL, &[(0, Bid)]), "Paused");
-    ok("cancel still works", &h.cancel_all(&user, 1, SOL));
+    err("paused", &h.grid_place_orders(&user, 1, SOL, &[(0, Bid)]), "Paused");
+    ok("cancel still works", &h.grid_cancel_orders(&user, 1, SOL, hgrid::CancelArg::All));
 }
 
 #[test]
 fn halted_grid_place_rejected() {
     let (mut h, user) = grid(GridMode::Neutral);
-    ok("halt", &h.halt_grid(&user, 1, SOL, HaltReason::Other));
-    err("place", &h.place_orders(&user, 1, SOL, &[(0, Bid)]), "GridNotRunning");
-    err("halt again", &h.halt_grid(&user, 1, SOL, HaltReason::Other), "GridNotRunning");
+    ok("halt", &h.grid_halt(&user, 1, SOL, HaltReason::Other));
+    err("place", &h.grid_place_orders(&user, 1, SOL, &[(0, Bid)]), "GridNotRunning");
+    err("halt again", &h.grid_halt(&user, 1, SOL, HaltReason::Other), "GridNotRunning");
 }
 
 #[test]
 fn halt_cancels_all() {
     let (mut h, user) = grid(GridMode::Neutral);
     let before = h.book_orders(SOL);
-    ok("ladder", &h.place_orders(&user, 1, SOL, &[(0, Bid), (1, Bid), (9, Ask)]));
-    ok("halt", &h.halt_grid(&user, 1, SOL, HaltReason::StopFired));
+    ok("ladder", &h.grid_place_orders(&user, 1, SOL, &[(0, Bid), (1, Bid), (9, Ask)]));
+    ok("halt", &h.grid_halt(&user, 1, SOL, HaltReason::StopFired));
     assert_eq!(h.book_orders(SOL), before);
     let grid = h.grid(&user.grid(1));
     assert_eq!(grid.status, GridStatus::Halted);
@@ -217,25 +209,17 @@ fn arm_stops_after_first_fill() {
         args.take_profit_ticks = h.price_ticks(SOL, 160.0);
     });
     h.past_cooldown();
-    err("flat", &h.arm_stops(&user, 1, SOL), "NoPosition");
+    err("flat", &h.grid_arm_stops(&user, 1, SOL), "NoPosition");
 
-    ok("buys", &h.place_orders(&user, 1, SOL, &[(4, Bid), (3, Bid)]));
+    ok("buys", &h.grid_place_orders(&user, 1, SOL, &[(4, Bid), (3, Bid)]));
     ok("fill", &h.taker_ioc(SOL, PhoenixSide::Ask, 100, Some(price(&h, &user, 4))));
-    // the place settles the maker fill; arm_stops in the same transaction then sees it
-    let place = h.relayer_ix(
-        &user,
-        RELAYER,
-        1,
-        SOL,
-        hgrid::instruction::PlaceOrders {
-            orders: vec![hgrid::PlaceOrder { level: 5, side: Ask }],
-        },
-    );
-    let arm = h.relayer_ix(&user, RELAYER, 1, SOL, hgrid::instruction::ArmStops {});
+    // the place settles the maker fill; grid_arm_stops in the same transaction then sees it
+    let place = h.grid_place_orders_ix(&user, RELAYER, 1, SOL, &[(5, Ask)]);
+    let arm = h.grid_arm_stops_ix(&user, RELAYER, 1, SOL);
     let result = h.send(&[place, arm], RELAYER);
     ok("place + arm", &result);
     assert_eq!(h.armed_stop(&user, 1), Some(1));
-    err("armed twice", &h.arm_stops(&user, 1, SOL), "StopArmed");
+    err("armed twice", &h.grid_arm_stops(&user, 1, SOL), "StopArmed");
 
     // the keeper fires the stop-loss below 140; the grid's resting orders survive
     h.move_price(SOL, 139.0);
@@ -245,16 +229,16 @@ fn arm_stops_after_first_fill() {
     assert_eq!(position(&h, &user), 0);
     assert_eq!(h.armed_stop(&user, 1), None);
     assert!(h.book_orders(SOL).len() >= resting - 1, "resting orders survive the stop");
-    ok("halt", &h.halt_grid(&user, 1, SOL, HaltReason::StopFired));
+    ok("halt", &h.grid_halt(&user, 1, SOL, HaltReason::StopFired));
 }
 
 #[test]
 fn arm_stops_without_prices_rejected() {
     let (mut h, user) = grid(GridMode::Long);
-    err("no prices", &h.arm_stops(&user, 1, SOL), "NoStops");
+    err("no prices", &h.grid_arm_stops(&user, 1, SOL), "NoStops");
 }
 
-/// Review Focus 1: a child freed by `close_grid` after it was stopped out at a loss, then reused.
+/// Review Focus 1: a child freed by `grid_close` after it was stopped out at a loss, then reused.
 /// Stand-in for a liquidation: the fixture can't liquidate (no builder for Phoenix's
 /// `liquidate_via_market_order`, and its markets set `max_liquidation_size_base_lots = 0`), so a
 /// keeper-executed stop closes the position at a loss instead. What the test checks is the same:
@@ -266,15 +250,15 @@ fn liquidated_child_reused_clean() {
         args.stop_loss_ticks = h.price_ticks(SOL, 140.0);
     });
     h.past_cooldown();
-    ok("ladder", &h.place_orders(&user, 1, SOL, &[(0, Bid), (9, Ask)]));
+    ok("ladder", &h.grid_place_orders(&user, 1, SOL, &[(0, Bid), (9, Ask)]));
     h.move_price(SOL, 138.0);
     let execute = h.execute_conditional_ix(&user.child(1), SOL, 1, true);
     ok("stopped out", &h.send(&[execute], "payer"));
-    ok("halt", &h.halt_grid(&user, 1, SOL, HaltReason::Liquidated));
+    ok("halt", &h.grid_halt(&user, 1, SOL, HaltReason::Liquidated));
 
     let cross_before = h.trader(&user.cross).header.quote_lot_collateral;
-    ok("stop", &h.stop_grid(&user, 1, SOL));
-    ok("close", &h.close_grid(&user, 1, SOL));
+    ok("stop", &h.grid_stop(&user, 1, SOL));
+    ok("close", &h.grid_close(&user, 1, SOL));
     let left = h.trader(&user.cross).header.quote_lot_collateral - cross_before;
     assert!(left > 0 && left < 400 * USDC as i64, "swept the remainder: {left}");
     assert_eq!(h.trader(&user.child(1)).header.quote_lot_collateral, 0);
@@ -282,7 +266,7 @@ fn liquidated_child_reused_clean() {
     h.warp(1, 150.0);
     ok(
         "reuse child 1",
-        &h.create_grid(&user, SOL, sol_args(&h, 1, GridMode::Neutral, 500 * USDC)),
+        &h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Neutral, 500 * USDC)),
     );
     let child = h.trader(&user.child(1));
     assert_eq!(child.position(h.asset_id(SOL)), 0);
@@ -307,27 +291,19 @@ fn neutral_stop_rearmed_after_flip() {
         args.take_profit_ticks = h.price_ticks(SOL, 160.0);
     });
     h.past_cooldown();
-    ok("buy", &h.place_orders(&user, 1, SOL, &[(4, Bid)]));
+    ok("buy", &h.grid_place_orders(&user, 1, SOL, &[(4, Bid)]));
     ok("fill", &h.taker_ioc(SOL, PhoenixSide::Ask, 100, Some(price(&h, &user, 4))));
-    let place = h.relayer_ix(
-        &user,
-        RELAYER,
-        1,
-        SOL,
-        hgrid::instruction::PlaceOrders {
-            orders: vec![hgrid::PlaceOrder { level: 9, side: Ask }],
-        },
-    );
-    let arm = h.relayer_ix(&user, RELAYER, 1, SOL, hgrid::instruction::ArmStops {});
+    let place = h.grid_place_orders_ix(&user, RELAYER, 1, SOL, &[(9, Ask)]);
+    let arm = h.grid_arm_stops_ix(&user, RELAYER, 1, SOL);
     ok("place + arm", &h.send(&[place, arm], RELAYER));
     assert_eq!(position(&h, &user), 100);
     assert_eq!(armed_side(&h, &user), Some(PhoenixSide::Ask));
 
     // two sells below the market fill at once: +100 -> -100
-    ok("flip", &h.place_orders(&user, 1, SOL, &[(0, Ask), (0, Ask)]));
+    ok("flip", &h.grid_place_orders(&user, 1, SOL, &[(0, Ask), (0, Ask)]));
     assert_eq!(position(&h, &user), -100);
-    ok("re-arm", &h.arm_stops(&user, 1, SOL));
+    ok("re-arm", &h.grid_arm_stops(&user, 1, SOL));
     assert_eq!(armed_side(&h, &user), Some(PhoenixSide::Bid));
     assert_eq!(h.armed_stop(&user, 1), Some(1), "the cancelled slot is reused");
-    err("same side", &h.arm_stops(&user, 1, SOL), "StopArmed");
+    err("same side", &h.grid_arm_stops(&user, 1, SOL), "StopArmed");
 }

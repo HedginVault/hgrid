@@ -1,4 +1,4 @@
-//! Task 8: create_grid with isolated child, opening and stops.
+//! Task 8: grid_create with isolated child, opening and stops.
 use hgrid::{constants::pause, grid_math, GridMode, GridStatus};
 use hgrid_phoenix_tests::*;
 
@@ -14,9 +14,9 @@ fn setup() -> (HgridHarness, User) {
 fn create_neutral_grid_funds_child() {
     let (mut h, user) = setup();
     let args = sol_args(&h, 1, GridMode::Neutral, MARGIN);
-    let result = h.create_grid(&user, SOL, args.clone());
+    let result = h.grid_create(&user, SOL, args.clone());
     ok("create", &result);
-    println!("create_grid (new child, neutral) cu={}", compute_units(&result));
+    println!("grid_create (new child, neutral) cu={}", compute_units(&result));
 
     let child = h.trader(&user.child(1));
     assert_eq!(child.header.authority, user.account);
@@ -56,9 +56,9 @@ fn create_neutral_grid_funds_child() {
 fn create_long_grid_opens_position() {
     let (mut h, user) = setup();
     let builder_before = h.builder_collateral();
-    let result = h.create_grid(&user, SOL, sol_args(&h, 1, GridMode::Long, MARGIN));
+    let result = h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Long, MARGIN));
     ok("create", &result);
-    println!("create_grid (new child, long) cu={}", compute_units(&result));
+    println!("grid_create (new child, long) cu={}", compute_units(&result));
     assert!(has_log(&result, "Phoenix Flight: Proxy"), "opening went through Flight");
     assert!(!has_log(&result, "collected fee"), "fee-0 opening");
     assert_eq!(h.builder_collateral(), builder_before, "nothing charged");
@@ -78,7 +78,7 @@ fn create_long_grid_opens_position() {
 #[test]
 fn create_short_grid_opens_position() {
     let (mut h, user) = setup();
-    ok("create", &h.create_grid(&user, SOL, sol_args(&h, 1, GridMode::Short, MARGIN)));
+    ok("create", &h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Short, MARGIN)));
     assert_eq!(h.trader(&user.child(1)).position(h.asset_id(SOL)), -500);
     assert_eq!(h.grid(&user.grid(1)).open_base_lots, -500);
 }
@@ -89,7 +89,7 @@ fn opening_not_filled_creates_nothing() {
     let mut args = sol_args(&h, 1, GridMode::Long, MARGIN);
     args.open_worst_price_ticks = h.price_ticks(SOL, 140.0);
     let cross_before = h.trader(&user.cross).header.quote_lot_collateral;
-    let result = h.create_grid(&user, SOL, args);
+    let result = h.grid_create(&user, SOL, args);
     assert!(result.is_err(), "worst price below the ask");
 
     assert!(!h.account_exists(&user.grid(1)));
@@ -105,7 +105,7 @@ fn long_at_top_creates_without_opening() {
     let mut args = sol_args(&h, 1, GridMode::Long, MARGIN);
     args.start_level = 10;
     args.stop_loss_ticks = h.price_ticks(SOL, 140.0);
-    let result = h.create_grid(&user, SOL, args);
+    let result = h.grid_create(&user, SOL, args);
     ok("create", &result);
     assert!(!has_log(&result, "Phoenix Flight: Proxy"), "no opening order");
     let grid = h.grid(&user.grid(1));
@@ -116,15 +116,15 @@ fn long_at_top_creates_without_opening() {
 
     let mut args = sol_args(&h, 2, GridMode::Short, MARGIN);
     args.start_level = 0;
-    ok("short at bottom", &h.create_grid(&user, SOL, args));
+    ok("short at bottom", &h.grid_create(&user, SOL, args));
     assert_eq!(h.grid(&user.grid(2)).open_base_lots, 0);
 }
 
 #[test]
 fn child_in_use_rejected() {
     let (mut h, user) = setup();
-    ok("first", &h.create_grid(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN)));
-    let result = h.create_grid(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
+    ok("first", &h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN)));
+    let result = h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
     // The live Grid PDA is the first line: Anchor's `init` runs before the `ChildInUse`
     // constraint, so the System Program refuses first ("already in use").
     assert!(result.is_err());
@@ -136,7 +136,7 @@ fn child_in_use_rejected() {
 fn child_index_0_or_101_rejected() {
     let (mut h, user) = setup();
     for index in [0, 101] {
-        let result = h.create_grid(&user, SOL, sol_args(&h, index, GridMode::Neutral, MARGIN));
+        let result = h.grid_create(&user, SOL, sol_args(&h, index, GridMode::Neutral, MARGIN));
         err(&format!("child {index}"), &result, "InvalidChildIndex");
     }
 }
@@ -145,7 +145,7 @@ fn child_index_0_or_101_rejected() {
 fn paused_new_grids_rejected() {
     let (mut h, user) = setup();
     h.set_paused(pause::NEW_GRIDS);
-    let result = h.create_grid(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
+    let result = h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
     err("paused", &result, "Paused");
 }
 
@@ -153,7 +153,7 @@ fn paused_new_grids_rejected() {
 fn other_owner_rejected() {
     let (mut h, user) = setup();
     let stranger = h.new_user(0);
-    let mut ix = h.create_grid_ix(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
+    let mut ix = h.grid_create_ix(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
     ix.accounts[0].pubkey = stranger.key;
     err("stranger", &h.send(&[ix], &stranger.seed), "Unauthorized");
 }
@@ -165,7 +165,7 @@ fn stops_placed_on_child() {
     let mut args = sol_args(&h, 1, GridMode::Long, MARGIN);
     args.stop_loss_ticks = h.price_ticks(SOL, 140.0);
     args.take_profit_ticks = h.price_ticks(SOL, 160.0);
-    let result = h.create_grid(&user, SOL, args);
+    let result = h.grid_create(&user, SOL, args);
     ok("create", &result);
     assert_eq!(h.armed_stop(&user, 1), Some(1));
     assert_eq!(
@@ -173,8 +173,8 @@ fn stops_placed_on_child() {
         320,
         "capacity 2 holds it without growing"
     );
-    let size = h.transaction_size(&[h.create_grid_ix(&user, SOL, sol_args(&h, 2, GridMode::Long, MARGIN))], &user.key);
-    println!("create_grid with stops cu={} size={size}", compute_units(&result));
+    let size = h.transaction_size(&[h.grid_create_ix(&user, SOL, sol_args(&h, 2, GridMode::Long, MARGIN))], &user.key);
+    println!("grid_create with stops cu={} size={size}", compute_units(&result));
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn neutral_stops_stored_not_placed() {
     let mut args = sol_args(&h, 1, GridMode::Neutral, MARGIN);
     args.stop_loss_ticks = h.price_ticks(SOL, 140.0);
     args.take_profit_ticks = h.price_ticks(SOL, 160.0);
-    ok("create", &h.create_grid(&user, SOL, args));
+    ok("create", &h.grid_create(&user, SOL, args));
     assert_eq!(h.armed_stop(&user, 1), None);
     assert_eq!(h.grid(&user.grid(1)).take_profit_ticks, h.price_ticks(SOL, 160.0));
 }
@@ -194,5 +194,5 @@ fn inverted_stops_rejected() {
     let mut args = sol_args(&h, 1, GridMode::Long, MARGIN);
     args.stop_loss_ticks = h.price_ticks(SOL, 160.0);
     args.take_profit_ticks = h.price_ticks(SOL, 140.0);
-    err("inverted", &h.create_grid(&user, SOL, args), "InvalidGridParams");
+    err("inverted", &h.grid_create(&user, SOL, args), "InvalidGridParams");
 }

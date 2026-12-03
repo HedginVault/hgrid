@@ -22,22 +22,22 @@ fn assert_in_band(h: &HgridHarness, user: &User, index: u8) {
 }
 
 fn relay(h: &mut HgridHarness, user: &User, index: u8, symbol: &str, orders: &[(u16, hgrid::Side)]) {
-    ok("relayer", &h.place_orders(user, index, symbol, orders));
+    ok("relayer", &h.grid_place_orders(user, index, symbol, orders));
     assert_in_band(h, user, index);
 }
 
 fn exit_grid(h: &mut HgridHarness, user: &User, index: u8, symbol: &str, buy_cap: f64, sell_cap: f64) {
     let grid = h.grid(&user.grid(index));
     if grid.status != hgrid::GridStatus::Stopped {
-        ok("stop", &h.stop_grid(user, index, symbol));
+        ok("stop", &h.grid_stop(user, index, symbol));
     }
     let position = h.trader(&user.child(index)).position(grid.asset_id);
     if position != 0 {
         let cap = if position > 0 { sell_cap } else { buy_cap };
-        let result = h.close_position(user, index, symbol, position.unsigned_abs(), h.price_ticks(symbol, cap));
+        let result = h.grid_close_position(user, index, symbol, position.unsigned_abs(), h.price_ticks(symbol, cap));
         ok("close position", &result);
     }
-    ok("close grid", &h.close_grid(user, index, symbol));
+    ok("close grid", &h.grid_close(user, index, symbol));
 }
 
 #[test]
@@ -47,22 +47,22 @@ fn two_users_three_grids() {
     let builder_start = h.builder_collateral();
     let a = h.new_wallet(20_000 * USDC);
     let a_lamports = h.lamports(&a.key);
-    ok("A init", &h.init_user(&a));
-    ok("A deposit", &h.deposit(&a, 20_000 * USDC));
+    ok("A init", &h.user_initialize(&a));
+    ok("A deposit", &h.user_deposit(&a, 20_000 * USDC));
     let b = h.new_user(10_000 * USDC);
 
     // A: Neutral and Long on SOL (children 1 and 2), levels $145.90 + k
     let mut neutral = sol_args(&h, 1, GridMode::Neutral, 3_000 * USDC);
     neutral.lower_ticks = h.price_ticks(SOL, 145.9);
-    ok("A neutral", &h.create_grid(&a, SOL, neutral));
+    ok("A neutral", &h.grid_create(&a, SOL, neutral));
     let mut long = sol_args(&h, 2, GridMode::Long, 3_000 * USDC);
     long.lower_ticks = h.price_ticks(SOL, 145.9);
     long.stop_loss_ticks = h.price_ticks(SOL, 140.0);
-    ok("A long", &h.create_grid(&a, SOL, long));
+    ok("A long", &h.grid_create(&a, SOL, long));
     assert_eq!(h.armed_stop(&a, 2), Some(1));
 
     // B: Short on ETH, $3,450..$3,550 by $10
-    let short = hgrid::CreateGridArgs {
+    let short = hgrid::GridCreateArgs {
         child_index: 1,
         margin_amount: 3_000 * USDC,
         mode: GridMode::Short,
@@ -75,7 +75,7 @@ fn two_users_three_grids() {
         stop_loss_ticks: h.price_ticks(ETH, 3_700.0),
         take_profit_ticks: 0,
     };
-    ok("B short", &h.create_grid(&b, ETH, short));
+    ok("B short", &h.grid_create(&b, ETH, short));
     assert_eq!(h.trader(&b.child(1)).position(h.asset_id(ETH)), -50);
     warp_all(&mut h, COOLDOWN_SLOTS + 1, 150.0, 3_500.0);
 
@@ -91,7 +91,7 @@ fn two_users_three_grids() {
     relay(&mut h, &a, 2, SOL, &[(5, Ask)]);
     assert_eq!(h.trader(&a.child(1)).position(h.asset_id(SOL)), 100);
     assert_eq!(h.trader(&a.child(2)).position(h.asset_id(SOL)), 600);
-    ok("relayer resets A's neutral book", &h.cancel_all(&a, 1, SOL));
+    ok("relayer resets A's neutral book", &h.grid_cancel_orders(&a, 1, SOL, hgrid::CancelArg::All));
     relay(&mut h, &a, 1, SOL, &[(3, Bid), (5, Ask)]);
 
     // B's grid: a taker lifts its ask at level 6 if it's the best; counter one level down
@@ -106,13 +106,13 @@ fn two_users_three_grids() {
     let execute = h.execute_conditional_ix(&a.child(2), SOL, 1, true);
     ok("keeper fires the stop", &h.send(&[execute], "payer"));
     assert_eq!(h.trader(&a.child(2)).position(h.asset_id(SOL)), 0);
-    ok("halt", &h.halt_grid(&a, 2, SOL, HaltReason::StopFired));
+    ok("halt", &h.grid_halt(&a, 2, SOL, HaltReason::StopFired));
     exit_grid(&mut h, &a, 2, SOL, 160.0, 130.0);
     assert_eq!(h.trader(&a.child(2)).header.quote_lot_collateral, 0);
 
     // A reuses child 2
     warp_all(&mut h, 1, 150.0, 3_500.0);
-    ok("A reuses child 2", &h.create_grid(&a, SOL, sol_args(&h, 2, GridMode::Neutral, 1_000 * USDC)));
+    ok("A reuses child 2", &h.grid_create(&a, SOL, sol_args(&h, 2, GridMode::Neutral, 1_000 * USDC)));
     relay(&mut h, &a, 2, SOL, &[(0, Bid), (10, Ask)]);
 
     // everyone exits
@@ -125,9 +125,9 @@ fn two_users_three_grids() {
     warp_all(&mut h, COOLDOWN_SLOTS + 1, 150.0, 3_500.0);
     for user in [&a, &b] {
         let cross = h.trader(&user.cross).header.quote_lot_collateral as u64;
-        ok("withdraw", &h.withdraw(user, cross));
+        ok("withdraw", &h.user_withdraw(user, cross));
         assert_eq!(h.trader(&user.cross).header.quote_lot_collateral, 0);
-        ok("close user", &h.close_user(user));
+        ok("close user", &h.user_close(user));
         assert!(!h.account_exists(&user.account));
     }
     println!(

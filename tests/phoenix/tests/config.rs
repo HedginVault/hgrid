@@ -1,5 +1,5 @@
 //! Task 6: protocol config and admin.
-use hgrid::{constants::MAX_FEE_BPS, UpdateConfigArgs};
+use hgrid::{constants::MAX_FEE_BPS, ConfigUpdateArgs};
 use hgrid_phoenix_tests::*;
 use anchor_lang::prelude::Pubkey;
 
@@ -17,9 +17,9 @@ fn initialize_config_by_upgrade_authority() {
 #[test]
 fn initialize_config_rejects_other_signer() {
     let mut h = HgridHarness::without_config();
-    let result = h.initialize_config(RELAYER, FEE_BPS);
+    let result = h.config_initialize(RELAYER, FEE_BPS);
     err("stranger", &result, "Unauthorized");
-    ok("upgrade authority", &h.initialize_config(ADMIN, FEE_BPS));
+    ok("upgrade authority", &h.config_initialize(ADMIN, FEE_BPS));
 }
 
 #[test]
@@ -27,13 +27,13 @@ fn fee_above_max_rejected() {
     let mut h = HgridHarness::without_config();
     err(
         "init",
-        &h.initialize_config(ADMIN, MAX_FEE_BPS + 1),
+        &h.config_initialize(ADMIN, MAX_FEE_BPS + 1),
         "FeeTooHigh",
     );
-    ok("init at max", &h.initialize_config(ADMIN, MAX_FEE_BPS));
-    let result = h.update_config(
+    ok("init at max", &h.config_initialize(ADMIN, MAX_FEE_BPS));
+    let result = h.config_update(
         ADMIN,
-        UpdateConfigArgs {
+        ConfigUpdateArgs {
             fee_bps: Some(MAX_FEE_BPS + 1),
             ..Default::default()
         },
@@ -44,17 +44,17 @@ fn fee_above_max_rejected() {
 #[test]
 fn update_config_admin_only() {
     let mut h = HgridHarness::with_config();
-    let args = UpdateConfigArgs {
+    let args = ConfigUpdateArgs {
         fee_bps: Some(3),
         paused: Some(1),
         ..Default::default()
     };
     err(
         "relayer",
-        &h.update_config(RELAYER, args.clone()),
+        &h.config_update(RELAYER, args.clone()),
         "Unauthorized",
     );
-    ok("admin", &h.update_config(ADMIN, args));
+    ok("admin", &h.config_update(ADMIN, args));
     assert_eq!((h.config().fee_bps, h.config().paused), (3, 1));
 }
 
@@ -62,16 +62,16 @@ fn update_config_admin_only() {
 fn admin_two_step() {
     let mut h = HgridHarness::with_config();
     let new_admin = h.ctx.add_signer("new-admin", 10_000_000_000);
-    err("none pending", &h.accept_admin("new-admin"), "NoPendingAdmin");
+    err("none pending", &h.admin_accept("new-admin"), "NoPendingAdmin");
 
-    ok("propose", &h.propose_admin(ADMIN, new_admin));
-    err("wrong signer", &h.accept_admin(RELAYER), "Unauthorized");
-    ok("accept", &h.accept_admin("new-admin"));
+    ok("propose", &h.admin_propose(ADMIN, new_admin));
+    err("wrong signer", &h.admin_accept(RELAYER), "Unauthorized");
+    ok("accept", &h.admin_accept("new-admin"));
     assert_eq!(h.config().admin, new_admin);
     assert_eq!(h.config().pending_admin, Default::default());
     err(
         "old admin",
-        &h.propose_admin(ADMIN, new_admin),
+        &h.admin_propose(ADMIN, new_admin),
         "Unauthorized",
     );
 }
@@ -80,17 +80,17 @@ fn admin_two_step() {
 #[test]
 fn builder_state_must_be_flight_pda() {
     let mut h = HgridHarness::with_config();
-    let result = h.update_config(
+    let result = h.config_update(
         ADMIN,
-        UpdateConfigArgs {
+        ConfigUpdateArgs {
             flight_builder_state: Some(Pubkey::new_unique()),
             ..Default::default()
         },
     );
     err("state", &result, "InvalidFlightAccount");
-    let result = h.update_config(
+    let result = h.config_update(
         ADMIN,
-        UpdateConfigArgs {
+        ConfigUpdateArgs {
             flight_builder_authority: Some(Pubkey::new_unique()),
             ..Default::default()
         },
