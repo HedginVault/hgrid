@@ -161,7 +161,9 @@ refuses a stop on a flat position (S9). They are placed as one `Percent(100)` po
 (IOC, worst price 10% past the trigger) in slot 1 of the child's conditional-orders account, which hgrid
 reads to tell whether a stop is armed (no index is stored). Long: the stop-loss fires below, the
 take-profit above, selling. Short: the stop-loss fires above, the take-profit below, buying. Neutral: the
-stop-loss price is the lower exit and the take-profit the upper exit, on whichever side the position is.
+stop-loss price is the lower exit and the take-profit the upper exit, on whichever side the position is. When a
+Neutral position flips sign, `arm_stops` cancels the stop armed on the old side and re-places it on the
+new closing side. Each stop price is 0 (unset) or at most twice the grid's top price.
 
 ### Status
 

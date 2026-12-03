@@ -1,6 +1,7 @@
 //! Task 10: owner grid controls and exit.
 use hgrid::{constants::pause, instruction as ixs, GridMode, GridStatus, Side::*};
 use hgrid_phoenix_tests::*;
+use anchor_lang::prelude::Pubkey;
 
 const MARGIN: u64 = 3_000 * USDC;
 const DEPOSIT: u64 = 10_000 * USDC;
@@ -160,13 +161,93 @@ fn other_owner_rejected() {
             h.owner_grid_ix(&user, &seed, 1, SOL, ixs::SetStops { stop_loss_ticks: 0, take_profit_ticks: 0 }),
         ),
         ("stop_grid", h.owner_grid_ix(&user, &seed, 1, SOL, ixs::StopGrid {})),
-        (
-            "close_position",
-            h.owner_grid_ix(&user, &seed, 1, SOL, ixs::ClosePosition { lots: 1, worst_price_ticks: 1 }),
-        ),
+        ("close_position", h.close_position_ix(&user, &seed, 1, SOL, 1, 1, true)),
+        ("close_position direct", h.close_position_ix(&user, &seed, 1, SOL, 1, 1, false)),
         ("close_grid", h.close_grid_ix(&user, &seed, 1, SOL)),
     ];
     for (name, ix) in cases {
         err(name, &h.send(&[ix], &seed), "Unauthorized");
     }
+}
+
+/// Review M2: with no Flight accounts the owner's IOC goes straight to Phoenix, no builder fee.
+#[test]
+fn close_position_without_flight() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    ok("stop", &h.stop_grid(&user, 1, SOL));
+    h.past_cooldown();
+    let builder_before = h.builder_collateral();
+    let lots = h.trader(&user.child(1)).position(h.asset_id(SOL)) as u64;
+    let result = h.close_position_direct(&user, 1, SOL, lots, h.price_ticks(SOL, 140.0));
+    ok("close position direct", &result);
+    assert!(!has_log(&result, "Phoenix Flight: Proxy"));
+    assert_eq!(h.builder_collateral(), builder_before, "no builder fee");
+    assert_eq!(h.trader(&user.child(1)).position(h.asset_id(SOL)), 0);
+    ok("close grid", &h.close_grid(&user, 1, SOL));
+}
+
+/// Review M2: an admin pointing the config at a builder Flight doesn't know can't trap a
+/// position: the Flight path is refused, the direct path still closes it.
+#[test]
+fn close_position_with_bogus_builder() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    ok("stop", &h.stop_grid(&user, 1, SOL));
+    let bogus = Pubkey::new_unique();
+    let result = h.update_config(
+        ADMIN,
+        hgrid::UpdateConfigArgs {
+            flight_builder_authority: Some(bogus),
+            flight_builder_state: Some(phoenix_cpi::flight_builder_state_address(&bogus)),
+            flight_builder_trader: Some(Pubkey::new_unique()),
+            ..Default::default()
+        },
+    );
+    ok("bogus builder", &result);
+    h.past_cooldown();
+    let lots = h.trader(&user.child(1)).position(h.asset_id(SOL)) as u64;
+    let worst = h.price_ticks(SOL, 140.0);
+    err("via Flight", &h.close_position(&user, 1, SOL, lots, worst), "InvalidFlightAccount");
+    ok("direct", &h.close_position_direct(&user, 1, SOL, lots, worst));
+    assert_eq!(h.trader(&user.child(1)).position(h.asset_id(SOL)), 0);
+}
+
+/// Some Flight accounts but not all is refused rather than guessed at.
+#[test]
+fn close_position_partial_flight_rejected() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    ok("stop", &h.stop_grid(&user, 1, SOL));
+    let mut ix = h.close_position_ix(&user, &user.seed.clone(), 1, SOL, 100, 1, true);
+    // the hawkeye slot (last before the tail) set to "None"
+    let hawkeye = ix
+        .accounts
+        .iter()
+        .position(|meta| meta.pubkey == phoenix_cpi::HAWKEYE_PROGRAM_ID)
+        .unwrap();
+    ix.accounts[hawkeye] = anchor_lang::solana_program::instruction::AccountMeta::new_readonly(HGRID_PROGRAM_ID, false);
+    err("partial", &h.send(&[ix], &user.seed), "InvalidFlightAccount");
+}
+
+/// Review L2: margin can be added to a stopped grid that still holds a position.
+#[test]
+fn add_margin_on_stopped_grid() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    ok("stop", &h.stop_grid(&user, 1, SOL));
+    ok("add", &h.add_margin(&user, 1, SOL, 100 * USDC));
+    assert_eq!(h.grid(&user.grid(1)).margin_quote_lots, MARGIN + 100 * USDC);
+}
+
+/// Review L1: stop prices above twice the grid's top price are refused.
+#[test]
+fn stop_price_above_ceiling_rejected() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    let grid = h.grid(&user.grid(1));
+    let ceiling = 2 * (grid.lower_ticks + grid.levels as u64 * grid.step_ticks);
+    let stop = h.price_ticks(SOL, 140.0);
+    err("tp", &h.set_stops(&user, 1, SOL, stop, ceiling + 1), "InvalidGridParams");
+    ok("tp at ceiling", &h.set_stops(&user, 1, SOL, stop, ceiling));
 }

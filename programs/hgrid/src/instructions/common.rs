@@ -130,20 +130,39 @@ pub struct FlightAccountsGroup<'info> {
 
 impl<'info> FlightAccountsGroup<'info> {
     pub fn checked(&self, config: &ProtocolConfig) -> Result<FlightAccounts<'info>> {
-        require!(
-            self.builder_authority.key() == config.flight_builder_authority
-                && self.builder_trader.key() == config.flight_builder_trader
-                && self.builder_state.key() == config.flight_builder_state,
-            HgridError::InvalidFlightAccount
-        );
-        Ok(FlightAccounts {
-            flight_program: self.flight_program.to_account_info(),
-            global_state: self.flight_global_state.to_account_info(),
-            builder_authority: self.builder_authority.to_account_info(),
-            builder_trader: self.builder_trader.to_account_info(),
-            builder_state: self.builder_state.to_account_info(),
-        })
+        checked_flight(
+            config,
+            self.flight_program.to_account_info(),
+            self.flight_global_state.to_account_info(),
+            self.builder_authority.to_account_info(),
+            self.builder_trader.to_account_info(),
+            self.builder_state.to_account_info(),
+        )
     }
+}
+
+/// Flight's accounts, with the builder's checked against the config.
+pub fn checked_flight<'info>(
+    config: &ProtocolConfig,
+    flight_program: AccountInfo<'info>,
+    global_state: AccountInfo<'info>,
+    builder_authority: AccountInfo<'info>,
+    builder_trader: AccountInfo<'info>,
+    builder_state: AccountInfo<'info>,
+) -> Result<FlightAccounts<'info>> {
+    require!(
+        builder_authority.key() == config.flight_builder_authority
+            && builder_trader.key() == config.flight_builder_trader
+            && builder_state.key() == config.flight_builder_state,
+        HgridError::InvalidFlightAccount
+    );
+    Ok(FlightAccounts {
+        flight_program,
+        global_state,
+        builder_authority,
+        builder_trader,
+        builder_state,
+    })
 }
 
 /// Sends `packet` on the trader account of `cpi` through Flight with a fee override.

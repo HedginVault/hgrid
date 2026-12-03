@@ -74,9 +74,19 @@ pub fn stop_triggers(mode: GridMode, stop_loss: u64, take_profit: u64) -> (u64, 
     }
 }
 
-pub fn validate_stops(mode: GridMode, stop_loss: u64, take_profit: u64) -> MathResult<()> {
+/// Stop prices are 0 (unset) or at most twice the grid's top price, and the fall trigger sits
+/// below the rise trigger.
+pub fn validate_stops(
+    mode: GridMode,
+    stop_loss: u64,
+    take_profit: u64,
+    lower: u64,
+    step: u64,
+    levels: u16,
+) -> MathResult<()> {
+    let ceiling = level_price(lower, step, levels, levels)?.saturating_mul(2);
     let (less, greater) = stop_triggers(mode, stop_loss, take_profit);
-    if less != 0 && greater != 0 && less >= greater {
+    if stop_loss > ceiling || take_profit > ceiling || (less != 0 && greater != 0 && less >= greater) {
         return Err(HgridError::InvalidGridParams);
     }
     Ok(())
@@ -108,7 +118,8 @@ pub fn stop_order(
             PhoenixSide::Ask => 10_000 - STOP_SLIPPAGE_BPS,
             PhoenixSide::Bid => 10_000 + STOP_SLIPPAGE_BPS,
         };
-        let execution = (price as u128 * factor as u128 / 10_000) as u64;
+        let execution = u64::try_from(price as u128 * factor as u128 / 10_000)
+            .map_err(|_| HgridError::MathOverflow)?;
         Ok(Some(PhoenixTriggerOrder {
             trade_side,
             kind: PhoenixTriggerKind::Ioc,
@@ -127,6 +138,27 @@ pub fn stop_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stops_bounded_by_twice_the_top() {
+        // top = 100 + 10 × 10 = 200
+        assert!(validate_stops(GridMode::Long, 90, 400, 100, 10, 10).is_ok());
+        assert_eq!(
+            validate_stops(GridMode::Long, 90, 401, 100, 10, 10),
+            Err(HgridError::InvalidGridParams)
+        );
+        assert_eq!(
+            validate_stops(GridMode::Short, 401, 0, 100, 10, 10),
+            Err(HgridError::InvalidGridParams)
+        );
+        assert!(validate_stops(GridMode::Neutral, 0, 0, 100, 10, 10).is_ok());
+    }
+
+    #[test]
+    fn stop_execution_price_overflow_is_an_error() {
+        let order = stop_order(GridMode::Short, 0, u64::MAX, 0, -1);
+        assert_eq!(order.err(), Some(HgridError::MathOverflow));
+    }
 
     #[test]
     fn band_neutral_long_short() {
@@ -213,10 +245,10 @@ mod tests {
 
     #[test]
     fn validate_stops_orders_the_triggers() {
-        assert!(validate_stops(GridMode::Long, 1_000, 2_000).is_ok());
-        assert!(validate_stops(GridMode::Long, 2_000, 1_000).is_err());
-        assert!(validate_stops(GridMode::Short, 2_000, 1_000).is_ok());
-        assert!(validate_stops(GridMode::Short, 1_000, 2_000).is_err());
-        assert!(validate_stops(GridMode::Neutral, 0, 5).is_ok());
+        assert!(validate_stops(GridMode::Long, 1_000, 2_000, 1_000, 100, 10).is_ok());
+        assert!(validate_stops(GridMode::Long, 2_000, 1_000, 1_000, 100, 10).is_err());
+        assert!(validate_stops(GridMode::Short, 2_000, 1_000, 1_000, 100, 10).is_ok());
+        assert!(validate_stops(GridMode::Short, 1_000, 2_000, 1_000, 100, 10).is_err());
+        assert!(validate_stops(GridMode::Neutral, 0, 5, 1_000, 100, 10).is_ok());
     }
 }

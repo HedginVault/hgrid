@@ -289,3 +289,45 @@ fn liquidated_child_reused_clean() {
     assert_eq!(child.header.quote_lot_collateral, 500 * USDC as i64);
     assert_eq!(h.armed_stop(&user, 1), None);
 }
+
+fn armed_side(h: &HgridHarness, user: &User) -> Option<PhoenixSide> {
+    let data = h
+        .ctx
+        .account_data(&phoenix_cpi::conditional_orders_address(&user.child(1)));
+    phoenix_cpi::parse_armed_conditional_order_side(&data).map(|(_, side)| side)
+}
+
+/// Review M1: a Neutral grid armed while long, then flipped short, gets its stop re-armed on the
+/// buy side; re-arming on the right side is still refused.
+#[test]
+fn neutral_stop_rearmed_after_flip() {
+    let (mut h, user) = grid_with(GridMode::Neutral, |h, args| {
+        near_spread(h, args);
+        args.stop_loss_ticks = h.price_ticks(SOL, 140.0);
+        args.take_profit_ticks = h.price_ticks(SOL, 160.0);
+    });
+    h.past_cooldown();
+    ok("buy", &h.place_orders(&user, 1, SOL, &[(4, Bid)]));
+    ok("fill", &h.taker_ioc(SOL, PhoenixSide::Ask, 100, Some(price(&h, &user, 4))));
+    let place = h.relayer_ix(
+        &user,
+        RELAYER,
+        1,
+        SOL,
+        hgrid::instruction::PlaceOrders {
+            orders: vec![hgrid::PlaceOrder { level: 9, side: Ask }],
+        },
+    );
+    let arm = h.relayer_ix(&user, RELAYER, 1, SOL, hgrid::instruction::ArmStops {});
+    ok("place + arm", &h.send(&[place, arm], RELAYER));
+    assert_eq!(position(&h, &user), 100);
+    assert_eq!(armed_side(&h, &user), Some(PhoenixSide::Ask));
+
+    // two sells below the market fill at once: +100 -> -100
+    ok("flip", &h.place_orders(&user, 1, SOL, &[(0, Ask), (0, Ask)]));
+    assert_eq!(position(&h, &user), -100);
+    ok("re-arm", &h.arm_stops(&user, 1, SOL));
+    assert_eq!(armed_side(&h, &user), Some(PhoenixSide::Bid));
+    assert_eq!(h.armed_stop(&user, 1), Some(1), "the cancelled slot is reused");
+    err("same side", &h.arm_stops(&user, 1, SOL), "StopArmed");
+}

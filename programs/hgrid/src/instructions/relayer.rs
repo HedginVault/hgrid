@@ -1,9 +1,13 @@
 use anchor_lang::prelude::*;
 use phoenix_cpi::{
-    armed_conditional_order, trader_position, OrderPacket, PhoenixCancelId, PhoenixCancelMode,
+    armed_conditional_order_side, trader_position, OrderPacket, PhoenixCancelId, PhoenixCancelMode,
+    PhoenixSide,
 };
 
-use super::{common::*, stops::place_stop};
+use super::{
+    common::*,
+    stops::{cancel_stop, place_stop},
+};
 use crate::{
     constants::*,
     error::HgridError,
@@ -153,29 +157,40 @@ pub fn handle_halt_grid<'info>(
     Ok(())
 }
 
-/// Places the grid's stored stop prices once the child holds a position and no stop is armed.
-/// The relayer pays the (refundable) growth of the conditional-orders account, if any; it can't
-/// choose a price.
+/// Places the grid's stored stop prices once the child holds a position. A stop already armed
+/// on the closing side is left alone (`StopArmed`); one on the wrong side, after a Neutral grid's
+/// position flipped sign, is cancelled and re-placed. The relayer pays the (refundable) growth of
+/// the conditional-orders account, if any; it can't choose a price.
 pub fn handle_arm_stops<'info>(ctx: Context<'info, RelayerGrid<'info>>) -> Result<()> {
     let a = &ctx.accounts;
     let grid = &a.grid;
     require!(grid.status == GridStatus::Running, HgridError::GridNotRunning);
     require!(grid.has_stops(), HgridError::NoStops);
     let conditional = a.conditional_orders.to_account_info();
-    require!(
-        armed_conditional_order(&conditional)?.is_none(),
-        HgridError::StopArmed
-    );
     let child = a.child_trader.to_account_info();
     let position = trader_position(&child, grid.asset_id)?;
     require!(position != 0, HgridError::NoPosition);
+    let closing_side = if position > 0 {
+        PhoenixSide::Ask
+    } else {
+        PhoenixSide::Bid
+    };
+    let armed = armed_conditional_order_side(&conditional)?;
+    require!(
+        !matches!(armed, Some((_, side)) if side == closing_side),
+        HgridError::StopArmed
+    );
 
     let tail = ctx.remaining_accounts;
     let global = a.phoenix.checked_global(tail)?;
     let market = a.market.checked_for(&global, grid)?;
     let user = &a.user_account;
+    let cpi = a.phoenix.cpi(&user.to_account_info(), &child, tail);
+    if armed.is_some() {
+        cancel_stop(&cpi, &a.market.orderbook, &conditional, user_seeds!(user))?;
+    }
     place_stop(
-        &a.phoenix.cpi(&user.to_account_info(), &child, tail),
+        &cpi,
         &market,
         &a.relayer.to_account_info(),
         &conditional,

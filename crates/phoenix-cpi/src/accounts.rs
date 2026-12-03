@@ -1,7 +1,7 @@
 //! Readers for the Phoenix accounts hgrid checks, and the PDAs it derives.
 use anchor_lang::prelude::*;
 
-use crate::{constants::*, error::PhoenixCpiError, validate};
+use crate::{constants::*, error::PhoenixCpiError, validate, PhoenixSide};
 
 /// PDA `["trader", authority, [pda_index, subaccount_index]]` under Phoenix.
 pub fn trader_address(authority: &Pubkey, subaccount_index: u8) -> Pubkey {
@@ -314,6 +314,34 @@ pub fn parse_armed_conditional_order(data: &[u8]) -> Option<u8> {
             .iter()
             .any(|trigger| data[order + trigger + TRIGGER_FLAGS] & 1 != 0);
         armed.then_some(index as u8)
+    })
+}
+
+/// The first armed conditional order as `(index, trade side)`; the side is that of its first
+/// active trigger (a `Percent(100)` stop's triggers share one side).
+pub fn armed_conditional_order_side(
+    conditional_orders: &AccountInfo,
+) -> Result<Option<(u8, PhoenixSide)>> {
+    validate_owner(conditional_orders)?;
+    let data = conditional_orders.try_borrow_data()?;
+    Ok(parse_armed_conditional_order_side(&data))
+}
+
+pub fn parse_armed_conditional_order_side(data: &[u8]) -> Option<(u8, PhoenixSide)> {
+    use conditional_orders_layout::*;
+
+    let index = parse_armed_conditional_order(data)?;
+    let order = HEADER_LEN + index as usize * ORDER_LEN;
+    [GREATER_TRIGGER, LESS_TRIGGER].iter().find_map(|trigger| {
+        let flags = data[order + trigger + TRIGGER_FLAGS];
+        (flags & FLAG_ACTIVE != 0).then(|| {
+            let side = if flags & FLAG_BID != 0 {
+                PhoenixSide::Bid
+            } else {
+                PhoenixSide::Ask
+            };
+            (index, side)
+        })
     })
 }
 

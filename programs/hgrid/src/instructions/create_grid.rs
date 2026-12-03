@@ -88,7 +88,14 @@ pub fn handle_create_grid<'info>(
         args.size_lots,
         args.start_level,
     )?;
-    grid_math::validate_stops(args.mode, args.stop_loss_ticks, args.take_profit_ticks)?;
+    grid_math::validate_stops(
+        args.mode,
+        args.stop_loss_ticks,
+        args.take_profit_ticks,
+        args.lower_ticks,
+        args.step_ticks,
+        args.levels,
+    )?;
     require!(args.margin_amount > 0, HgridError::InvalidGridParams);
 
     let user_key = a.user_account.key();

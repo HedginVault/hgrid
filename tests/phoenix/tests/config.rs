@@ -1,6 +1,7 @@
 //! Task 6: protocol config and admin.
 use hgrid::{constants::MAX_FEE_BPS, UpdateConfigArgs};
 use hgrid_phoenix_tests::*;
+use anchor_lang::prelude::Pubkey;
 
 #[test]
 fn initialize_config_by_upgrade_authority() {
@@ -73,4 +74,26 @@ fn admin_two_step() {
         &h.propose_admin(ADMIN, new_admin),
         "Unauthorized",
     );
+}
+
+/// Review M2: the builder state must be Flight's PDA for the builder authority.
+#[test]
+fn builder_state_must_be_flight_pda() {
+    let mut h = HgridHarness::with_config();
+    let result = h.update_config(
+        ADMIN,
+        UpdateConfigArgs {
+            flight_builder_state: Some(Pubkey::new_unique()),
+            ..Default::default()
+        },
+    );
+    err("state", &result, "InvalidFlightAccount");
+    let result = h.update_config(
+        ADMIN,
+        UpdateConfigArgs {
+            flight_builder_authority: Some(Pubkey::new_unique()),
+            ..Default::default()
+        },
+    );
+    err("authority alone", &result, "InvalidFlightAccount");
 }

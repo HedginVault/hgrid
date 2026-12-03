@@ -131,4 +131,7 @@ pub mod conditional_orders_layout {
     pub const GREATER_TRIGGER: usize = 64;
     pub const LESS_TRIGGER: usize = 88;
     pub const TRIGGER_FLAGS: usize = 17;
+    /// Trigger flag bits: active, fires on a rise, buys.
+    pub const FLAG_ACTIVE: u8 = 1;
+    pub const FLAG_BID: u8 = 1 << 2;
 }

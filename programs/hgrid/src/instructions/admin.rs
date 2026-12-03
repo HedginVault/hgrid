@@ -60,12 +60,22 @@ fn upgrade_authority(program_data: &AccountInfo) -> Result<Option<Pubkey>> {
     Ok((data[12] == 1).then(|| Pubkey::new_from_array(data[13..45].try_into().unwrap())))
 }
 
+/// The builder state must be Flight's PDA for the builder authority.
+fn check_builder_state(authority: &Pubkey, state: &Pubkey) -> Result<()> {
+    require!(
+        phoenix_cpi::flight_builder_state_address(authority) == *state,
+        HgridError::InvalidFlightAccount
+    );
+    Ok(())
+}
+
 pub fn handle_initialize_config(ctx: Context<InitializeConfig>, args: InitConfigArgs) -> Result<()> {
     require!(
         upgrade_authority(&ctx.accounts.program_data)? == Some(ctx.accounts.authority.key()),
         HgridError::Unauthorized
     );
     require!(args.fee_bps <= MAX_FEE_BPS, HgridError::FeeTooHigh);
+    check_builder_state(&args.flight_builder_authority, &args.flight_builder_state)?;
 
     let config = &mut ctx.accounts.config;
     config.set_inner(ProtocolConfig {
@@ -117,6 +127,7 @@ pub fn handle_update_config(ctx: Context<AdminOnly>, args: UpdateConfigArgs) -> 
     if let Some(key) = args.flight_builder_trader {
         config.flight_builder_trader = key;
     }
+    check_builder_state(&config.flight_builder_authority, &config.flight_builder_state)?;
     if let Some(paused) = args.paused {
         config.paused = paused;
     }

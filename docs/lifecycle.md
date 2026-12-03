@@ -21,8 +21,8 @@ the relayer, the app or the admin.**
 
 | Instruction | Does |
 |---|---|
-| `initialize_config(admin, relayers, fee_bps, flight_builder_authority, flight_builder_state, flight_builder_trader)` | Creates `ProtocolConfig`. Requires `fee_bps ≤ MAX_FEE_BPS`. Signed by the program's upgrade authority, once. |
-| `update_config(...)` | Any of: `fee_bps` (≤ `MAX_FEE_BPS`; new grids only), `relayers`, the three Flight builder keys, `paused` flags. |
+| `initialize_config(admin, relayers, fee_bps, flight_builder_authority, flight_builder_state, flight_builder_trader)` | Creates `ProtocolConfig`. Requires `fee_bps ≤ MAX_FEE_BPS` and `flight_builder_state` = Flight's builder-state PDA for `flight_builder_authority` (`InvalidFlightAccount`). Signed by the program's upgrade authority, once. |
+| `update_config(...)` | Any of: `fee_bps` (≤ `MAX_FEE_BPS`; new grids only), `relayers`, the three Flight builder keys (the resulting state must still be the authority's builder-state PDA), `paused` flags. |
 | `propose_admin(new)` / `accept_admin` | Two-step admin transfer. |
 
 ### Owner: account and funds
@@ -43,10 +43,10 @@ it.
 | Instruction | Checks | Phoenix / Flight calls |
 |---|---|---|
 | `create_grid(args)` | below | below |
-| `add_margin(amount)` | grid `Running` or `Halted` | Phoenix `transfer_collateral` cross → child |
-| `set_stops(stop_loss_ticks, take_profit_ticks)` | grid `Running` | stores the prices; Phoenix `cancel_conditional_order` (if one is armed), then `place_position_conditional_order` on the child **only if the child holds a position** and a price is set |
+| `add_margin(amount)` | any status (a `Stopped` grid still holding a position can be topped up while it is closed out) | Phoenix `transfer_collateral` cross → child |
+| `set_stops(stop_loss_ticks, take_profit_ticks)` | grid `Running`; each price 0 (unset) or at most twice the grid's top price, the fall trigger below the rise trigger (`InvalidGridParams`) | stores the prices; Phoenix `cancel_conditional_order` (if one is armed), then `place_position_conditional_order` on the child **only if the child holds a position** and a price is set |
 | `stop_grid` | grid `Running` or `Halted` | Phoenix `cancel_all` on the child; `cancel_conditional_order` if one is armed. Status → `Stopped` |
-| `close_position(lots, worst_price_ticks)` | grid `Stopped`; owner chooses the size and the price cap | Flight proxy → Phoenix IOC on the child, **reduce-only**, capped at `worst_price_ticks` |
+| `close_position(lots, worst_price_ticks)` | grid `Stopped`; owner chooses the size and the price cap; the six Flight accounts (Flight program, global state, builder authority, trader and state, Hawkeye) are optional: all or none (`InvalidFlightAccount`) | Phoenix IOC on the child, **reduce-only**, capped at `worst_price_ticks`. With the Flight accounts: through the Flight proxy at the grid's fee. Without them: straight to Phoenix, no builder fee. So the exit never depends on the admin's builder keys, the builder's Flight registration or Flight's fee cap |
 | `close_grid` | grid `Stopped`; the child has no position; **after the sweep the child's collateral is 0** (`ChildNotEmpty`) | Phoenix `cancel_all` on the child, then `transfer_collateral_child_to_parent` (the child's whole balance back to cross; Phoenix silently skips it while orders or a position remain, S3); frees the child; closes the Grid, rent to owner; `open_grids − 1` |
 
 There's no way to take margin out of a running grid. Phoenix's sweep moves a child's whole balance and
@@ -76,8 +76,10 @@ Arguments:
      subaccount `child_index`) and `create_conditional_orders_account` (capacity 2), then set the bit
      in `children_registered`. A child or conditional-orders account that already exists on Phoenix
      (a re-created UserAccount) is adopted instead of registered.
-   - If it's registered: the child must be empty (no collateral, no position, no orders), read from
-     its trader header. A stop left armed on it is cancelled.
+   - If it's registered: the child must have no collateral (trader header), a flat position in this
+     market (position entry) and no armed stop (conditional-orders account), else `ChildNotEmpty`.
+     Resting orders aren't checked: `close_grid` cancels them before it frees a child, and an order
+     can't rest on a child without collateral.
    - Either way, Phoenix `sync_parent_to_child`, which copies the cross account's capabilities onto the
      child.
 3. **Fund.** Phoenix `transfer_collateral` of `margin_amount` from the cross account to the child.
@@ -115,7 +117,7 @@ and a grid can only lose its own margin.
 | `place_orders(grid, orders: [(level, side)])` | below; at most 12 orders per call | per order: Flight proxy → Phoenix limit order on the child |
 | `cancel_orders(grid, All \| ById(ids))` | signer is a listed relayer; grid not `Stopped` | Phoenix `cancel_all` or `cancel_orders_by_id` on the child |
 | `halt_grid(grid, reason)` | signer is a listed relayer; grid `Running` | Phoenix `cancel_all` on the child. Status → `Halted`. The stop order is left in place |
-| `arm_stops(grid)` | signer is a listed relayer; grid `Running`; a stored price is set; the child holds a position; no stop is armed | Phoenix `place_position_conditional_order` with the Grid's **stored** prices, `Percent(100)`. The relayer can't choose a price |
+| `arm_stops(grid)` | signer is a listed relayer; grid `Running`; a stored price is set; the child holds a position; no stop armed on the closing side (`StopArmed`) | Phoenix `place_position_conditional_order` with the Grid's **stored** prices, `Percent(100)`. If a stop is armed on the wrong side (a Neutral grid whose position flipped sign since it was armed; the side is read from the conditional-orders account), it is cancelled first and re-placed on the closing side. The relayer can't choose a price |
 
 #### `place_orders`: the light checks
 
@@ -167,7 +169,8 @@ own fee (maker 0.5 bps, taker 3.5 bps). Orders that never fill, and cancelled or
 | Fill | Path | Money moves |
 |---|---|---|
 | Opening IOC | none | sent with fee override 0 (S2); only Phoenix's taker fee |
-| Owner's `close_position`, a relayer order that fills at once | Direct | Flight moves the fee from the child's collateral to `flight_builder_trader`, in the same transaction ("Found trade amount …, collected fee: …") |
+| Owner's `close_position` without Flight accounts | none | straight to Phoenix; only Phoenix's taker fee |
+| Owner's `close_position` with Flight accounts, a relayer order that fills at once | Direct | Flight moves the fee from the child's collateral to `flight_builder_trader`, in the same transaction ("Found trade amount …, collected fee: …") |
 | A grid's resting limit order filled later by someone else | Pending | Phoenix's backend collects it with the exchange fee when the order fills, and sends it to the builder authority as a pending escrow payment, T+1 (docs.phoenix.trade/builder-codes.md). Nothing shows on chain at the fill (S1) |
 
 hgrid keeps **no fee accounting**: no owed balance, no collect instruction, no volume counters. Phoenix
@@ -307,7 +310,7 @@ sequenceDiagram
 ## Errors
 
 `HgridError`: `Unauthorized`, `NotRelayer`, `Paused`, `FeeTooHigh`, `NoPendingAdmin`,
-`InvalidGridParams` (bad parameters, inverted stop prices, an empty or over-long `place_orders`),
+`InvalidGridParams` (bad parameters, inverted stop prices or one above twice the top price, an empty or over-long `place_orders`),
 `InvalidChildIndex`, `ChildInUse`, `ChildNotEmpty`, `GridNotRunning`, `GridNotStopped`, `GridStopped`,
 `LevelOutOfRange`, `PositionBandExceeded`, `PositionNotFlat`, `NoPosition` (`arm_stops`,
 `close_position` on a flat child), `OpenGridsRemain`, `TraderNotEmpty`, `InvalidPhoenixAccount`,

@@ -1,5 +1,8 @@
 use anchor_lang::prelude::*;
-use phoenix_cpi::{trader_position_entry, OrderPacket, PhoenixCancelMode, PhoenixSide, Trader};
+use phoenix_cpi::{
+    trader_position_entry, OrderPacket, PhoenixCancelMode, PhoenixSide, Trader, FLIGHT_GLOBAL_STATE,
+    FLIGHT_PROGRAM_ID, HAWKEYE_PROGRAM_ID,
+};
 
 use super::{
     common::*,
@@ -40,16 +43,36 @@ pub struct OwnerGrid<'info> {
     pub conditional_orders: UncheckedAccount<'info>,
     pub phoenix: PhoenixAccounts<'info>,
     pub market: MarketAccounts<'info>,
-    pub flight: FlightAccountsGroup<'info>,
     pub system_program: Program<'info, System>,
+}
+
+/// `close_position`: the owner-grid accounts, then Flight's. The Flight accounts are optional so
+/// the owner can always exit: with them the IOC goes through Flight at the grid's fee; without
+/// them it goes straight to Phoenix with no builder fee (a misconfigured or deregistered builder,
+/// or a Flight fee cap below the grid's fee, can't trap a position).
+#[derive(Accounts)]
+pub struct ClosePosition<'info> {
+    pub owner_grid: OwnerGrid<'info>,
+    /// CHECK: Flight program
+    #[account(address = FLIGHT_PROGRAM_ID @ HgridError::InvalidFlightAccount)]
+    pub flight_program: Option<UncheckedAccount<'info>>,
+    /// CHECK: Flight global state
+    #[account(address = FLIGHT_GLOBAL_STATE @ HgridError::InvalidFlightAccount)]
+    pub flight_global_state: Option<UncheckedAccount<'info>>,
+    /// CHECK: checked against the config
+    pub builder_authority: Option<UncheckedAccount<'info>>,
+    /// CHECK: checked against the config
+    #[account(mut)]
+    pub builder_trader: Option<UncheckedAccount<'info>>,
+    /// CHECK: checked against the config
+    pub builder_state: Option<UncheckedAccount<'info>>,
+    /// CHECK: Hawkeye, passed to the proxied Phoenix order
+    #[account(address = HAWKEYE_PROGRAM_ID @ HgridError::InvalidPhoenixAccount)]
+    pub hawkeye_program: Option<UncheckedAccount<'info>>,
 }
 
 pub fn handle_add_margin<'info>(ctx: Context<'info, OwnerGrid<'info>>, amount: u64) -> Result<()> {
     let a = &ctx.accounts;
-    require!(
-        a.grid.status != GridStatus::Stopped,
-        HgridError::GridStopped
-    );
     require!(amount > 0, HgridError::InvalidGridParams);
     let tail = ctx.remaining_accounts;
     let global = a.phoenix.checked_global(tail)?;
@@ -80,7 +103,14 @@ pub fn handle_set_stops<'info>(
     let a = &ctx.accounts;
     let grid = &a.grid;
     require!(grid.status == GridStatus::Running, HgridError::GridNotRunning);
-    grid_math::validate_stops(grid.mode, stop_loss_ticks, take_profit_ticks)?;
+    grid_math::validate_stops(
+        grid.mode,
+        stop_loss_ticks,
+        take_profit_ticks,
+        grid.lower_ticks,
+        grid.step_ticks,
+        grid.levels,
+    )?;
 
     let tail = ctx.remaining_accounts;
     let global = a.phoenix.checked_global(tail)?;
@@ -146,19 +176,44 @@ pub fn handle_stop_grid<'info>(ctx: Context<'info, OwnerGrid<'info>>) -> Result<
     Ok(())
 }
 
-/// The owner's reduce-only IOC on a stopped grid, through Flight at the grid's fee.
+/// The owner's reduce-only IOC on a stopped grid: through Flight at the grid's fee when the
+/// Flight accounts are passed, straight to Phoenix (no builder fee) when none are.
 pub fn handle_close_position<'info>(
-    ctx: Context<'info, OwnerGrid<'info>>,
+    ctx: Context<'info, ClosePosition<'info>>,
     lots: u64,
     worst_price_ticks: u64,
 ) -> Result<()> {
-    let a = &ctx.accounts;
+    let c = &ctx.accounts;
+    let a = &c.owner_grid;
     let grid = &a.grid;
     require!(grid.status == GridStatus::Stopped, HgridError::GridNotStopped);
     let tail = ctx.remaining_accounts;
     let global = a.phoenix.checked_global(tail)?;
     let market = a.market.checked_for(&global, grid)?;
-    let flight = a.flight.checked(&a.config)?;
+    let flight = match (
+        &c.flight_program,
+        &c.flight_global_state,
+        &c.builder_authority,
+        &c.builder_trader,
+        &c.builder_state,
+        &c.hawkeye_program,
+    ) {
+        (None, None, None, None, None, None) => None,
+        (Some(program), Some(global_state), Some(authority), Some(trader), Some(state), Some(hawkeye)) => {
+            Some((
+                checked_flight(
+                    &a.config,
+                    program.to_account_info(),
+                    global_state.to_account_info(),
+                    authority.to_account_info(),
+                    trader.to_account_info(),
+                    state.to_account_info(),
+                )?,
+                hawkeye.to_account_info(),
+            ))
+        }
+        _ => return err!(HgridError::InvalidFlightAccount),
+    };
     let user = &a.user_account;
     let child = a.child_trader.to_account_info();
 
@@ -170,15 +225,21 @@ pub fn handle_close_position<'info>(
         PhoenixSide::Bid
     };
     let packet = OrderPacket::ioc(side, worst_price_ticks, lots, 0, true);
-    flight_order(
-        &a.phoenix.cpi(&user.to_account_info(), &child, tail),
-        &market,
-        &flight,
-        &a.flight.hawkeye_program,
-        &packet,
-        grid.fee_bps as u64,
-        user_seeds!(user),
-    )?;
+    let cpi = a.phoenix.cpi(&user.to_account_info(), &child, tail);
+    match &flight {
+        Some((flight, hawkeye)) => flight_order(
+            &cpi,
+            &market,
+            flight,
+            hawkeye,
+            &packet,
+            grid.fee_bps as u64,
+            user_seeds!(user),
+        )?,
+        None => {
+            cpi.place_order(&market, &packet, user_seeds!(user))?;
+        }
+    }
     let after = trader_position_entry(&child, grid.asset_id)?;
 
     emit!(PositionClosed {

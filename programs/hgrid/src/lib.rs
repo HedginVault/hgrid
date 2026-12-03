@@ -86,7 +86,7 @@ pub mod hgrid {
     }
 
     pub fn close_position<'info>(
-        ctx: Context<'info, OwnerGrid<'info>>,
+        ctx: Context<'info, ClosePosition<'info>>,
         lots: u64,
         worst_price_ticks: u64,
     ) -> Result<()> {

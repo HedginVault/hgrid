@@ -795,3 +795,16 @@ fn orderbook_asset_id_reads_the_header() {
         PhoenixCpiError::InvalidPhoenixAccount,
     );
 }
+
+#[test]
+fn armed_conditional_order_side_reads_the_bid_bit() {
+    use conditional_orders_layout::*;
+
+    let mut data = vec![0u8; HEADER_LEN + 2 * ORDER_LEN];
+    assert_eq!(parse_armed_conditional_order_side(&data), None);
+    let less = HEADER_LEN + ORDER_LEN + LESS_TRIGGER + TRIGGER_FLAGS;
+    data[less] = FLAG_ACTIVE;
+    assert_eq!(parse_armed_conditional_order_side(&data), Some((1, PhoenixSide::Ask)));
+    data[less] = FLAG_ACTIVE | FLAG_BID;
+    assert_eq!(parse_armed_conditional_order_side(&data), Some((1, PhoenixSide::Bid)));
+}

@@ -460,12 +460,45 @@ impl HgridHarness {
             conditional_orders: conditional_orders_address(&child),
             phoenix: self.phoenix_accounts(),
             market: self.market_accounts(symbol),
-            flight: self.flight_accounts(),
             system_program: SYSTEM_PROGRAM,
         }
     }
 
-    /// An owner-grid instruction (`add_margin`, `set_stops`, `stop_grid`, `close_position`) on
+    /// `close_position` signed by `signer_seed`; `with_flight` passes Flight's accounts (builder
+    /// fee charged), otherwise the IOC goes straight to Phoenix.
+    #[allow(clippy::too_many_arguments)]
+    pub fn close_position_ix(
+        &self,
+        user: &User,
+        signer_seed: &str,
+        index: u8,
+        symbol: &str,
+        lots: u64,
+        worst_price_ticks: u64,
+        with_flight: bool,
+    ) -> Instruction {
+        let signer = self.signer(signer_seed);
+        let flight = self.flight_accounts();
+        let some = |key: Pubkey| with_flight.then_some(key);
+        let accounts = acc::ClosePosition {
+            owner_grid: self.owner_grid_accounts(user, &signer, index, symbol),
+            flight_program: some(flight.flight_program),
+            flight_global_state: some(flight.flight_global_state),
+            builder_authority: some(flight.builder_authority),
+            builder_trader: some(flight.builder_trader),
+            builder_state: some(flight.builder_state),
+            hawkeye_program: some(flight.hawkeye_program),
+        };
+        self.hgrid_ix(accounts, ixs::ClosePosition { lots, worst_price_ticks }, true)
+    }
+
+    /// `close_position` without Flight: no builder fee.
+    pub fn close_position_direct(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
+        let ix = self.close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, false);
+        self.send(&[ix], &user.seed)
+    }
+
+    /// An owner-grid instruction (`add_margin`, `set_stops`, `stop_grid`) on
     /// `user`'s grid `index`, signed by `signer_seed`.
     pub fn owner_grid_ix(
         &self,
@@ -489,7 +522,8 @@ impl HgridHarness {
     }
 
     pub fn close_position(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
-        self.owner_grid(user, index, symbol, ixs::ClosePosition { lots, worst_price_ticks })
+        let ix = self.close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, true);
+        self.send(&[ix], &user.seed)
     }
 
     pub fn set_stops(&mut self, user: &User, index: u8, symbol: &str, stop_loss_ticks: u64, take_profit_ticks: u64) -> TxResult {
