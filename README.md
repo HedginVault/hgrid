@@ -1,4 +1,14 @@
+<div align="center">
+
+<img src="docs/hagrid.jpg" alt="hgrid" width="720" />
+
 # hgrid
+
+**Grid trading on Phoenix Perpetuals, run by a relayer that can only place the grid's own orders.**
+
+</div>
+
+---
 
 Anchor program for grid trading on Phoenix Perpetuals through isolated child accounts. A listed
 relayer places a grid's orders (the grid's prices and size only); the owner alone moves funds and
