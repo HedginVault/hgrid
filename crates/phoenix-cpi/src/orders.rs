@@ -126,7 +126,12 @@ impl OrderPacket {
     }
 
     /// A post-only order that is rejected rather than slid when it would cross.
-    pub fn post_only(side: PhoenixSide, price_in_ticks: u64, num_base_lots: u64, client_order_id: u128) -> Self {
+    pub fn post_only(
+        side: PhoenixSide,
+        price_in_ticks: u64,
+        num_base_lots: u64,
+        client_order_id: u128,
+    ) -> Self {
         Self::PostOnly {
             side,
             price_in_ticks,
@@ -368,7 +373,8 @@ impl MatchingEngineResponse {
     }
 
     pub fn quote_lots_filled(&self) -> u64 {
-        self.num_quote_lots_in.saturating_add(self.num_quote_lots_out)
+        self.num_quote_lots_in
+            .saturating_add(self.num_quote_lots_out)
     }
 
     /// Set only when part of the order rested on the book.

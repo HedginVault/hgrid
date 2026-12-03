@@ -66,8 +66,14 @@ impl Keys {
 }
 
 fn register(keys: &Keys, trader_account: Pubkey, subaccount: u8, max_positions: u32) {
-    let ours = ix::register_trader(&keys.payer, &keys.user, &trader_account, subaccount, max_positions)
-        .unwrap();
+    let ours = ix::register_trader(
+        &keys.payer,
+        &keys.user,
+        &trader_account,
+        subaccount,
+        max_positions,
+    )
+    .unwrap();
     let theirs = theirs(
         create_register_trader_ix(
             RegisterTraderParams::builder()
@@ -174,7 +180,13 @@ fn transfer_collateral_child_to_parent_matches_rise_ix() {
 
 /// rise-ix's limit builder always sends `Limit`; its post-only packet is serialized by hand onto
 /// the same accounts, as the TS SDK does for `place_limit_order` with post-only.
-fn rise_post_only(keys: &Keys, side: Side, price: u64, lots: u64, client_order_id: u128) -> Instruction {
+fn rise_post_only(
+    keys: &Keys,
+    side: Side,
+    price: u64,
+    lots: u64,
+    client_order_id: u128,
+) -> Instruction {
     let mut limit = theirs(
         create_place_limit_order_ix(
             LimitOrderParams::builder()
@@ -208,7 +220,13 @@ fn rise_post_only(keys: &Keys, side: Side, price: u64, lots: u64, client_order_i
     limit
 }
 
-fn our_post_only(keys: &Keys, side: PhoenixSide, price: u64, lots: u64, client_order_id: u128) -> Instruction {
+fn our_post_only(
+    keys: &Keys,
+    side: PhoenixSide,
+    price: u64,
+    lots: u64,
+    client_order_id: u128,
+) -> Instruction {
     let tail = keys.tail();
     ix::place_order(
         &ix::MarketKeys {

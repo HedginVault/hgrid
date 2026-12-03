@@ -8,7 +8,6 @@ skip-lint = false
 
 [programs.localnet]
 hgrid = "CgwmnNvQEZcetBjkD283ZSZZLnKF1KbQAgkqMkf6VGNr"
-probe = "HjVxffDGyGuuuEz7ts2DwBXnYNVGdxMAwTjPq7rsKGwN"
 
 [provider]
 cluster = "localnet"

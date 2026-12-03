@@ -52,7 +52,8 @@ pub mod ix_discriminator {
     pub const CANCEL_CONDITIONAL_ORDER: [u8; 8] = [82, 104, 25, 51, 248, 54, 66, 184];
     pub const SYNC_PARENT_TO_CHILD: [u8; 8] = [175, 137, 217, 11, 235, 39, 150, 19];
     pub const TRANSFER_COLLATERAL: [u8; 8] = [157, 163, 63, 27, 242, 72, 251, 97];
-    pub const TRANSFER_COLLATERAL_CHILD_TO_PARENT: [u8; 8] = [51, 100, 177, 115, 139, 135, 247, 139];
+    pub const TRANSFER_COLLATERAL_CHILD_TO_PARENT: [u8; 8] =
+        [51, 100, 177, 115, 139, 135, 247, 139];
     pub const EMBER_DEPOSIT: [u8; 8] = [242, 35, 198, 137, 82, 225, 242, 182];
     pub const EMBER_WITHDRAW: [u8; 8] = [183, 18, 70, 156, 148, 109, 161, 34];
     pub const HAWKEYE_VIEW_MARGIN: [u8; 8] = [178, 10, 124, 173, 236, 210, 117, 6];

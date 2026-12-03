@@ -10,7 +10,6 @@ publish = false
 
 [dependencies]
 phoenix-cpi = { path = "../../crates/phoenix-cpi" }
-probe = { path = "../../programs/probe", features = ["no-entrypoint"] }
 bytemuck = "1"
 anchor-lang = "1.2.0"
 borsh = "1"

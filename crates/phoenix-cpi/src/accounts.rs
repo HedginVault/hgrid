@@ -176,7 +176,10 @@ pub fn parse_arena_count(data: &[u8], discriminator: [u8; 8]) -> Result<usize> {
     // the SDK resolves `min(num_arenas, num_active_arenas)` accounts, the header first
     let num_arenas = read_u16(data, multi_arena_layout::NUM_ARENAS)
         .min(read_u16(data, multi_arena_layout::NUM_ACTIVE_ARENAS)) as usize;
-    validate!(num_arenas > 0, PhoenixCpiError::InvalidPhoenixRemainingAccounts)?;
+    validate!(
+        num_arenas > 0,
+        PhoenixCpiError::InvalidPhoenixRemainingAccounts
+    )?;
 
     Ok(num_arenas)
 }

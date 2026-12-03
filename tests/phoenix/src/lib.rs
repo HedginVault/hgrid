@@ -17,10 +17,9 @@ use anchor_lang::{
     InstructionData, ToAccountMetas,
 };
 use phoenix_cpi::{
-    conditional_orders_address, ix, trader_address, OrderPacket, PhoenixSelfTradeBehavior,
-    PhoenixSide, EMBER_PROGRAM_ID, EMBER_STATE, EMBER_VAULT, FLIGHT_GLOBAL_STATE,
-    FLIGHT_PROGRAM_ID, HAWKEYE_PROGRAM_ID, PHOENIX_GLOBAL_CONFIGURATION, PHOENIX_LOG_AUTHORITY,
-    PHOENIX_PROGRAM_ID, USDC_MINT,
+    conditional_orders_address, ix, OrderPacket, PhoenixSelfTradeBehavior, PhoenixSide,
+    EMBER_STATE, EMBER_VAULT, FLIGHT_GLOBAL_STATE, PHOENIX_GLOBAL_CONFIGURATION,
+    PHOENIX_LOG_AUTHORITY, PHOENIX_PROGRAM_ID, USDC_MINT,
 };
 use phoenix_rise_litesvm_test::{
     decode_fixture_instruction, default_sdk_localnet_fixture, find_sdk_localnet_program_paths,
@@ -48,7 +47,10 @@ const COMPUTE_BUDGET_PROGRAM: Pubkey =
     Pubkey::from_str_const("ComputeBudget111111111111111111111111111111");
 
 fn deploy_path(name: &str) -> String {
-    format!("{}/../../target/deploy/{name}.so", env!("CARGO_MANIFEST_DIR"))
+    format!(
+        "{}/../../target/deploy/{name}.so",
+        env!("CARGO_MANIFEST_DIR")
+    )
 }
 
 pub fn ata(owner: &Pubkey, mint: &Pubkey) -> Pubkey {
@@ -57,10 +59,6 @@ pub fn ata(owner: &Pubkey, mint: &Pubkey) -> Pubkey {
         &ASSOCIATED_TOKEN_PROGRAM,
     )
     .0
-}
-
-pub fn probe_authority(owner: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(&[probe::PROBE_SEED, owner.as_ref()], &probe::ID).0
 }
 
 pub fn compute_budget_ix(units: u32) -> Instruction {
@@ -73,7 +71,11 @@ pub fn compute_budget_ix(units: u32) -> Instruction {
     }
 }
 
-fn program_ix(program_id: Pubkey, accounts: impl ToAccountMetas, data: impl InstructionData) -> Instruction {
+pub fn program_ix(
+    program_id: Pubkey,
+    accounts: impl ToAccountMetas,
+    data: impl InstructionData,
+) -> Instruction {
     Instruction {
         program_id,
         accounts: accounts.to_account_metas(None),
@@ -117,27 +119,11 @@ pub struct Builder {
     pub state: Pubkey,
 }
 
-/// A wallet driving the probe: its PDA is the trader authority of `cross` and its children.
+/// A funded fixture signer.
 #[derive(Debug, Clone)]
-pub struct Owner {
+pub struct Wallet {
     pub seed: String,
     pub key: Pubkey,
-    pub authority: Pubkey,
-    pub cross: Pubkey,
-}
-
-impl Owner {
-    pub fn child(&self, idx: u8) -> Pubkey {
-        trader_address(&self.authority, idx)
-    }
-
-    pub fn trader(&self, idx: u8) -> Pubkey {
-        if idx == 0 {
-            self.cross
-        } else {
-            self.child(idx)
-        }
-    }
 }
 
 /// A trader account's header plus its position entries `(asset_id, base_lots)`.
@@ -180,10 +166,10 @@ impl HgridHarness {
         let mut ctx = SdkLocalnetContext::new_with_programs(
             fixture,
             program_paths,
-            [
-                SdkLocalnetProgram::new(HGRID_PROGRAM_ID, deploy_path("hgrid")),
-                SdkLocalnetProgram::new(probe::ID, deploy_path("probe")),
-            ],
+            [SdkLocalnetProgram::new(
+                HGRID_PROGRAM_ID,
+                deploy_path("hgrid"),
+            )],
         );
         ctx.execute_setup();
 
@@ -233,7 +219,10 @@ impl HgridHarness {
         for address in [EMBER_STATE, EMBER_VAULT] {
             let mut account = self.ctx.svm.get_account(&address).unwrap();
             let replaced = replace_key(&mut account.data, &fake_usdc, &USDC_MINT);
-            assert!(replaced > 0, "{address} does not reference the fake USDC mint");
+            assert!(
+                replaced > 0,
+                "{address} does not reference the fake USDC mint"
+            );
             self.ctx.svm.set_account(address, account).unwrap();
         }
     }
@@ -265,20 +254,23 @@ impl HgridHarness {
             .unwrap_or(0)
     }
 
-    /// A new wallet with 100 SOL; its probe PDA gets USDC and canonical ATAs.
-    pub fn owner(&mut self) -> Owner {
+    /// A new fixture signer with 100 SOL, addressed by its seed when sending.
+    pub fn wallet(&mut self) -> Wallet {
         self.next_owner += 1;
         let seed = format!("hgrid-owner-{}", self.next_owner);
         let key = self.ctx.add_signer(&seed, 100_000_000_000);
-        let authority = probe_authority(&key);
+        Wallet { seed, key }
+    }
 
+    /// Creates `owner`'s USDC and Phoenix canonical ATAs, paid by the fixture payer.
+    pub fn create_atas(&mut self, owner: &Pubkey) {
         let payer = self.ctx.signer_pubkey("payer");
         let create_ata = |mint: Pubkey| Instruction {
             program_id: ASSOCIATED_TOKEN_PROGRAM,
             accounts: vec![
                 AccountMeta::new(payer, true),
-                AccountMeta::new(ata(&authority, &mint), false),
-                AccountMeta::new_readonly(authority, false),
+                AccountMeta::new(ata(owner, &mint), false),
+                AccountMeta::new_readonly(*owner, false),
                 AccountMeta::new_readonly(mint, false),
                 AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
                 AccountMeta::new_readonly(TOKEN_PROGRAM, false),
@@ -289,15 +281,8 @@ impl HgridHarness {
         self.ctx.send_instructions(
             vec![create_ata(USDC_MINT), create_ata(canonical)],
             "payer",
-            "create-owner-atas",
+            "create-atas",
         );
-
-        Owner {
-            seed,
-            key,
-            authority,
-            cross: trader_address(&authority, 0),
-        }
     }
 
     /// Mints USDC with the fixture payer, which is the fake (now mainnet-addressed) mint authority.
@@ -327,7 +312,8 @@ impl HgridHarness {
     ) -> Result<TransactionMetadata, FailedTransactionMetadata> {
         let mut all = vec![compute_budget_ix(1_400_000)];
         all.extend_from_slice(instructions);
-        self.ctx.try_send_instructions_with_metadata(all, payer_seed)
+        self.ctx
+            .try_send_instructions_with_metadata(all, payer_seed)
     }
 
     /// Serialized size of the transaction `send` would build, in bytes.
@@ -342,7 +328,8 @@ impl HgridHarness {
         let account = self.ctx.svm.get_account(address).expect("trader account");
         let data = &account.data;
         let header = phoenix_cpi::Trader::parse(data).unwrap();
-        let read_u64 = |offset: usize| u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap());
+        let read_u64 =
+            |offset: usize| u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap());
         let len = read_u64(224) as usize;
         let positions = (0..len)
             .map(|i| {
@@ -361,7 +348,9 @@ impl HgridHarness {
     }
 
     pub fn builder_collateral(&self) -> i64 {
-        self.trader(&self.builder.trader).header.quote_lot_collateral
+        self.trader(&self.builder.trader)
+            .header
+            .quote_lot_collateral
     }
 
     pub fn market(&self, symbol: &str) -> Market {
@@ -385,7 +374,9 @@ impl HgridHarness {
 
     pub fn price_ticks(&self, symbol: &str, usd: f64) -> u64 {
         let quote_decimals = self.ctx.fixture_mint("fakeUsdc").decimals;
-        self.ctx.market(symbol).price_usd_to_ticks(usd, quote_decimals)
+        self.ctx
+            .market(symbol)
+            .price_usd_to_ticks(usd, quote_decimals)
     }
 
     pub fn move_price(&mut self, symbol: &str, usd: f64) {
@@ -399,8 +390,10 @@ impl HgridHarness {
         let mut aligned = vec![0u64; data.len().div_ceil(8)];
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut aligned);
         bytes[..data.len()].copy_from_slice(&data);
-        let book = phoenix_rise_accounts::orderbook::Orderbook::try_from_account_bytes(&bytes[..data.len()])
-            .unwrap();
+        let book = phoenix_rise_accounts::orderbook::Orderbook::try_from_account_bytes(
+            &bytes[..data.len()],
+        )
+        .unwrap();
         (book.num_bids(), book.num_asks())
     }
 
@@ -454,7 +447,8 @@ impl HgridHarness {
         )
         .unwrap();
         let all = vec![compute_budget_ix(1_400_000), order];
-        self.ctx.try_send_instructions_with_metadata(all, &taker.seed)
+        self.ctx
+            .try_send_instructions_with_metadata(all, &taker.seed)
     }
 
     /// Replays the fixture's capability-enabling instruction (an exchange admin action) for
@@ -481,310 +475,6 @@ impl HgridHarness {
             .find(|instruction| instruction.name == name)
             .unwrap_or_else(|| panic!("missing fixture instruction {name}"));
         decode_fixture_instruction(instruction).unwrap()
-    }
-
-    // Probe instructions
-
-    fn with_tail(&self, mut instruction: Instruction) -> Instruction {
-        instruction.accounts.extend(
-            self.exchange
-                .tail()
-                .into_iter()
-                .map(|key| AccountMeta::new(key, false)),
-        );
-        instruction
-    }
-
-    pub fn probe_register_ix(&self, owner: &Owner, idx: u8, max_positions: u32) -> Instruction {
-        let accounts = probe::accounts::Register {
-            owner: owner.key,
-            authority: owner.authority,
-            trader_account: owner.trader(idx),
-            phoenix_program: PHOENIX_PROGRAM_ID,
-            log_authority: PHOENIX_LOG_AUTHORITY,
-            global_config: PHOENIX_GLOBAL_CONFIGURATION,
-            system_program: SYSTEM_PROGRAM,
-        };
-        if idx == 0 {
-            program_ix(probe::ID, accounts, probe::instruction::Init { max_positions })
-        } else {
-            program_ix(probe::ID, accounts, probe::instruction::RegisterChild { idx })
-        }
-    }
-
-    /// Mints `amount` USDC into the owner's PDA ATA and deposits it into the cross account.
-    pub fn probe_deposit_ix(&mut self, owner: &Owner, amount: u64) -> Instruction {
-        self.mint_usdc(&ata(&owner.authority, &USDC_MINT), amount);
-        self.with_tail(program_ix(
-            probe::ID,
-            probe::accounts::Deposit {
-                owner: owner.key,
-                authority: owner.authority,
-                trader_account: owner.cross,
-                phoenix_program: PHOENIX_PROGRAM_ID,
-                log_authority: PHOENIX_LOG_AUTHORITY,
-                global_config: PHOENIX_GLOBAL_CONFIGURATION,
-                ember_program: EMBER_PROGRAM_ID,
-                ember_state: EMBER_STATE,
-                usdc_mint: USDC_MINT,
-                canonical_mint: self.exchange.canonical_mint,
-                authority_usdc: ata(&owner.authority, &USDC_MINT),
-                authority_canonical: ata(&owner.authority, &self.exchange.canonical_mint),
-                ember_vault: EMBER_VAULT,
-                global_vault: self.exchange.global_vault,
-                token_program: TOKEN_PROGRAM,
-            },
-            probe::instruction::Deposit { amount },
-        ))
-    }
-
-    fn pair_accounts(&self, owner: &Owner, idx: u8) -> probe::accounts::Pair {
-        probe::accounts::Pair {
-            owner: owner.key,
-            authority: owner.authority,
-            parent_trader: owner.cross,
-            trader_account: owner.child(idx),
-            perp_asset_map: self.exchange.perp_asset_map,
-            phoenix_program: PHOENIX_PROGRAM_ID,
-            log_authority: PHOENIX_LOG_AUTHORITY,
-            global_config: PHOENIX_GLOBAL_CONFIGURATION,
-        }
-    }
-
-    pub fn probe_sync_ix(&self, owner: &Owner, idx: u8) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.pair_accounts(owner, idx),
-            probe::instruction::Sync { idx },
-        ))
-    }
-
-    pub fn probe_transfer_ix(&self, owner: &Owner, idx: u8, amount: u64) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.pair_accounts(owner, idx),
-            probe::instruction::Transfer { idx, amount },
-        ))
-    }
-
-    pub fn probe_sweep_ix(&self, owner: &Owner, idx: u8) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.pair_accounts(owner, idx),
-            probe::instruction::Sweep { idx },
-        ))
-    }
-
-    fn trade_accounts(&self, owner: &Owner, idx: u8, symbol: &str) -> probe::accounts::Trade {
-        let market = self.market(symbol);
-        probe::accounts::Trade {
-            owner: owner.key,
-            authority: owner.authority,
-            trader_account: owner.trader(idx),
-            perp_asset_map: self.exchange.perp_asset_map,
-            orderbook: market.orderbook,
-            spline_collection: market.spline_collection,
-            phoenix_program: PHOENIX_PROGRAM_ID,
-            log_authority: PHOENIX_LOG_AUTHORITY,
-            global_config: PHOENIX_GLOBAL_CONFIGURATION,
-            hawkeye_program: HAWKEYE_PROGRAM_ID,
-            flight_program: FLIGHT_PROGRAM_ID,
-            flight_global_state: FLIGHT_GLOBAL_STATE,
-            builder_authority: self.builder.authority,
-            builder_trader: self.builder.trader,
-            builder_state: self.builder.state,
-        }
-    }
-
-    pub fn probe_place_direct_ix(
-        &self,
-        owner: &Owner,
-        idx: u8,
-        symbol: &str,
-        side: PhoenixSide,
-        price_ticks: u64,
-        lots: u64,
-        post_only: bool,
-    ) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.trade_accounts(owner, idx, symbol),
-            probe::instruction::PlaceDirect {
-                idx,
-                order_side: side_u8(side),
-                price_ticks,
-                lots,
-                post_only,
-            },
-        ))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn probe_place_via_flight_ix(
-        &self,
-        owner: &Owner,
-        idx: u8,
-        symbol: &str,
-        side: PhoenixSide,
-        price_ticks: u64,
-        lots: u64,
-        post_only: bool,
-        fee_bps: Option<u64>,
-    ) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.trade_accounts(owner, idx, symbol),
-            probe::instruction::PlaceViaFlight {
-                idx,
-                order_side: side_u8(side),
-                price_ticks,
-                lots,
-                post_only,
-                fee_bps,
-            },
-        ))
-    }
-
-    pub fn probe_place_many_via_flight_ix(
-        &self,
-        owner: &Owner,
-        idx: u8,
-        symbol: &str,
-        orders: Vec<(PhoenixSide, u64, u64)>,
-        fee_bps: u64,
-    ) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.trade_accounts(owner, idx, symbol),
-            probe::instruction::PlaceManyViaFlight {
-                idx,
-                orders: orders
-                    .into_iter()
-                    .map(|(side, price_ticks, lots)| probe::ProbeOrder {
-                        side: side_u8(side),
-                        price_ticks,
-                        lots,
-                    })
-                    .collect(),
-                fee_bps,
-            },
-        ))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn probe_ioc_via_flight_ix(
-        &self,
-        owner: &Owner,
-        idx: u8,
-        symbol: &str,
-        side: PhoenixSide,
-        worst_price_ticks: u64,
-        lots: u64,
-        fee_bps: u64,
-        reduce_only: bool,
-    ) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.trade_accounts(owner, idx, symbol),
-            probe::instruction::IocViaFlight {
-                idx,
-                order_side: side_u8(side),
-                worst_price_ticks,
-                lots,
-                fee_bps,
-                reduce_only,
-            },
-        ))
-    }
-
-    pub fn probe_cancel_all_ix(&self, owner: &Owner, idx: u8, symbol: &str) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.trade_accounts(owner, idx, symbol),
-            probe::instruction::CancelAll { idx },
-        ))
-    }
-
-    fn conditional_accounts(&self, owner: &Owner, idx: u8, symbol: &str) -> probe::accounts::Conditional {
-        let market = self.market(symbol);
-        let trader_account = owner.trader(idx);
-        probe::accounts::Conditional {
-            owner: owner.key,
-            authority: owner.authority,
-            trader_account,
-            conditional_orders: conditional_orders_address(&trader_account),
-            perp_asset_map: self.exchange.perp_asset_map,
-            orderbook: market.orderbook,
-            spline_collection: market.spline_collection,
-            phoenix_program: PHOENIX_PROGRAM_ID,
-            log_authority: PHOENIX_LOG_AUTHORITY,
-            global_config: PHOENIX_GLOBAL_CONFIGURATION,
-            system_program: SYSTEM_PROGRAM,
-        }
-    }
-
-    pub fn probe_create_conditional_ix(&self, owner: &Owner, idx: u8, capacity: u8) -> Instruction {
-        program_ix(
-            probe::ID,
-            self.conditional_accounts(owner, idx, SOL),
-            probe::instruction::CreateConditional { idx, capacity },
-        )
-    }
-
-    /// `(trigger, execution)` pairs; a zero trigger leaves that side out.
-    pub fn probe_place_conditional_ix(
-        &self,
-        owner: &Owner,
-        idx: u8,
-        symbol: &str,
-        trade_side: PhoenixSide,
-        less: (u64, u64),
-        greater: (u64, u64),
-    ) -> Instruction {
-        self.with_tail(program_ix(
-            probe::ID,
-            self.conditional_accounts(owner, idx, symbol),
-            probe::instruction::PlaceConditional {
-                idx,
-                asset_id: self.asset_id(symbol),
-                trade_side: side_u8(trade_side),
-                less_trigger_ticks: less.0,
-                less_execution_ticks: less.1,
-                greater_trigger_ticks: greater.0,
-                greater_execution_ticks: greater.1,
-            },
-        ))
-    }
-
-    pub fn probe_read_position_ix(&self, owner: &Owner, idx: u8, asset_id: u32, mode: u8) -> Instruction {
-        program_ix(
-            probe::ID,
-            probe::accounts::Read {
-                owner: owner.key,
-                trader_account: owner.trader(idx),
-            },
-            probe::instruction::ReadPosition {
-                idx,
-                asset_id,
-                mode,
-            },
-        )
-    }
-
-    /// Registers the owner's cross account (32 positions) and deposits `usdc`.
-    pub fn onboard(&mut self, owner: &Owner, usdc: u64) -> Result<(), FailedTransactionMetadata> {
-        let register = self.probe_register_ix(owner, 0, 32);
-        self.send(&[register], &owner.seed)?;
-        let deposit = self.probe_deposit_ix(owner, usdc);
-        self.send(&[deposit], &owner.seed)?;
-        Ok(())
-    }
-}
-
-pub fn side_u8(side: PhoenixSide) -> u8 {
-    match side {
-        PhoenixSide::Bid => 0,
-        PhoenixSide::Ask => 1,
     }
 }
 
@@ -859,21 +549,10 @@ mod solana_message_size {
 }
 
 impl HgridHarness {
-    /// A funded owner (cross account with `usdc`) and child `idx` registered, synced and holding
-    /// `margin` quote lots.
-    pub fn owner_with_child(&mut self, usdc: u64, idx: u8, margin: u64) -> Owner {
-        let owner = self.owner();
-        self.onboard(&owner, usdc).expect("onboard");
-        let register = self.probe_register_ix(&owner, idx, 1);
-        let sync = self.probe_sync_ix(&owner, idx);
-        let transfer = self.probe_transfer_ix(&owner, idx, margin);
-        let result = self.send(&[register, sync, transfer], &owner.seed);
-        assert!(result.is_ok(), "child setup: {}", logs(&result));
-        owner
-    }
-
-    /// Lines of the logs that came from `msg!` in the probe or Phoenix.
-    pub fn program_logs(result: &Result<TransactionMetadata, FailedTransactionMetadata>) -> Vec<String> {
+    /// Lines of the logs that came from `msg!`.
+    pub fn program_logs(
+        result: &Result<TransactionMetadata, FailedTransactionMetadata>,
+    ) -> Vec<String> {
         let all = match result {
             Ok(meta) => &meta.logs,
             Err(failed) => &failed.meta.logs,
@@ -891,7 +570,13 @@ impl HgridHarness {
     /// `[conditional_order_index: u8, trigger: u8]` with trigger 1 = the `less` side
     /// (0 = `greater`). The account at index 2 of the group is accepted as the orderbook; its
     /// exact role is unknown.
-    pub fn execute_conditional_ix(&self, trader_account: &Pubkey, symbol: &str, index: u8, less: bool) -> Instruction {
+    pub fn execute_conditional_ix(
+        &self,
+        trader_account: &Pubkey,
+        symbol: &str,
+        index: u8,
+        less: bool,
+    ) -> Instruction {
         let market = self.market(symbol);
         let mut accounts = vec![
             AccountMeta::new_readonly(PHOENIX_PROGRAM_ID, false),
@@ -902,7 +587,12 @@ impl HgridHarness {
             AccountMeta::new(*trader_account, false),
             AccountMeta::new(self.exchange.perp_asset_map, false),
         ];
-        accounts.extend(self.exchange.tail().into_iter().map(|key| AccountMeta::new(key, false)));
+        accounts.extend(
+            self.exchange
+                .tail()
+                .into_iter()
+                .map(|key| AccountMeta::new(key, false)),
+        );
         accounts.extend([
             AccountMeta::new(market.orderbook, false),
             AccountMeta::new(market.spline_collection, false),
@@ -922,7 +612,11 @@ impl HgridHarness {
     /// Advances `slots` and refreshes the SOL oracle and spline at `sol_usd`, so margin checks
     /// don't hit a stale mark.
     pub fn warp(&mut self, slots: u64, sol_usd: f64) {
-        let slot = self.ctx.svm.get_sysvar::<anchor_lang::prelude::Clock>().slot;
+        let slot = self
+            .ctx
+            .svm
+            .get_sysvar::<anchor_lang::prelude::Clock>()
+            .slot;
         self.ctx.svm.warp_to_slot(slot + slots);
         self.move_price(SOL, sol_usd);
     }
@@ -933,7 +627,9 @@ impl HgridHarness {
         let len = u64::from_le_bytes(data[224..232].try_into().unwrap()) as usize;
         (0..len)
             .map(|i| 240 + 40 * i)
-            .find(|at| u64::from_le_bytes(data[*at..*at + 8].try_into().unwrap()) == asset_id as u64)
+            .find(|at| {
+                u64::from_le_bytes(data[*at..*at + 8].try_into().unwrap()) == asset_id as u64
+            })
             .map(|at| i64::from_le_bytes(data[at + 16..at + 24].try_into().unwrap()))
             .unwrap_or(0)
     }

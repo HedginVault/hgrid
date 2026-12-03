@@ -1895,7 +1895,6 @@ dependencies = [
  "phoenix-rise-litesvm-test",
  "phoenix-rise-math",
  "phoenix-rise-types",
- "probe",
 ]
 
 [[package]]
@@ -3116,14 +3115,6 @@ dependencies = [
  "primefield",
  "serdect",
  "wnaf",
-]
-
-[[package]]
-name = "probe"
-version = "0.1.0"
-dependencies = [
- "anchor-lang",
- "phoenix-cpi",
 ]
 
 [[package]]

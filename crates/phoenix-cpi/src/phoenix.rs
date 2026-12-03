@@ -330,7 +330,11 @@ impl<'a, 'info> PhoenixCpi<'a, 'info> {
         );
 
         let mut infos = self.market_infos(market);
-        infos.extend([payer.clone(), conditional_orders.clone(), system_program.clone()]);
+        infos.extend([
+            payer.clone(),
+            conditional_orders.clone(),
+            system_program.clone(),
+        ]);
         invoke(&instruction, &infos, signer_seeds)
     }
 
@@ -362,8 +366,11 @@ impl<'a, 'info> PhoenixCpi<'a, 'info> {
         hawkeye_program: &AccountInfo<'info>,
         perp_asset_map: &AccountInfo<'info>,
     ) -> Result<bool> {
-        let instruction =
-            ix::hawkeye_view_margin(&self.tail_keys(), perp_asset_map.key, self.trader_account.key);
+        let instruction = ix::hawkeye_view_margin(
+            &self.tail_keys(),
+            perp_asset_map.key,
+            self.trader_account.key,
+        );
 
         let mut infos = self.with(&[hawkeye_program, perp_asset_map], true);
         infos.retain(|info| info.key != self.trader.key);

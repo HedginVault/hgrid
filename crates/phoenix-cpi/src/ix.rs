@@ -355,7 +355,10 @@ pub fn hawkeye_view_margin(
         AccountMeta::new_readonly(PHOENIX_PROGRAM_ID, false),
         AccountMeta::new_readonly(PHOENIX_GLOBAL_CONFIGURATION, false),
     ];
-    accounts.extend(tail.iter().map(|key| AccountMeta::new_readonly(*key, false)));
+    accounts.extend(
+        tail.iter()
+            .map(|key| AccountMeta::new_readonly(*key, false)),
+    );
     accounts.extend([
         AccountMeta::new_readonly(*perp_asset_map, false),
         AccountMeta::new_readonly(*trader_account, false),
