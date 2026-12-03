@@ -917,3 +917,38 @@ impl HgridHarness {
         }
     }
 }
+
+impl HgridHarness {
+    /// Advances `slots` and refreshes the SOL oracle and spline at `sol_usd`, so margin checks
+    /// don't hit a stale mark.
+    pub fn warp(&mut self, slots: u64, sol_usd: f64) {
+        let slot = self.ctx.svm.get_sysvar::<anchor_lang::prelude::Clock>().slot;
+        self.ctx.svm.warp_to_slot(slot + slots);
+        self.move_price(SOL, sol_usd);
+    }
+
+    /// `virtual_quote_lot_position` of the trader's entry for `asset_id` (the position's cost).
+    pub fn virtual_quote_lots(&self, trader_account: &Pubkey, asset_id: u32) -> i64 {
+        let data = self.ctx.account_data(trader_account);
+        let len = u64::from_le_bytes(data[224..232].try_into().unwrap()) as usize;
+        (0..len)
+            .map(|i| 240 + 40 * i)
+            .find(|at| u64::from_le_bytes(data[*at..*at + 8].try_into().unwrap()) == asset_id as u64)
+            .map(|at| i64::from_le_bytes(data[at + 16..at + 24].try_into().unwrap()))
+            .unwrap_or(0)
+    }
+}
+
+/// Deepest `invoke [n]` in the logs.
+pub fn max_invoke_depth(result: &Result<TransactionMetadata, FailedTransactionMetadata>) -> u32 {
+    let lines = match result {
+        Ok(meta) => &meta.logs,
+        Err(failed) => &failed.meta.logs,
+    };
+    lines
+        .iter()
+        .filter_map(|line| line.split("invoke [").nth(1))
+        .filter_map(|rest| rest.trim_end_matches(']').parse().ok())
+        .max()
+        .unwrap_or(0)
+}
