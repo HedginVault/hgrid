@@ -143,3 +143,23 @@ Gathered after the gate, from mainnet transactions and Phoenix's docs:
   harness: fixture boot, mainnet USDC, the Flight builder, the taker, price moves, the
   trader/position readers, `warp`, `execute_conditional_ix` and `enable_capabilities`. A
   `harness.rs` smoke test was added.
+
+## Phase 2 notes (program build)
+
+- **Heap.** Each Flight-proxied order allocates and Solana's bump heap never frees, so the default
+  32 KiB ran out after about six orders in one `place_orders` ("memory allocation failed"). hgrid
+  ships its own allocator (`programs/hgrid/src/heap.rs`, feature `custom-heap`, on by default) that
+  grows **upward** to 256 KiB: calls that fit in 32 KiB need nothing, larger relayer calls add
+  ComputeBudget `RequestHeapFrame(262144)`. 12 orders: 977k CU.
+- **Compute, measured in hgrid:** `create_grid` on a new child: Neutral 100k CU, Long 180k, Long
+  with stops 211k (973-byte transaction); `place_orders` 5 orders 414k, 12 orders 977k.
+- **`ChildInUse`** is defence in depth: Anchor's `init` of the live Grid PDA refuses first.
+- **Stops:** the armed state is read from the conditional-orders account (slot 1 with capacity 2;
+  a cancelled slot is reused, the account stays 320 bytes). The Grid stores no index. Stop IOCs use
+  a worst price 10% past the trigger (`STOP_SLIPPAGE_BPS`).
+- **Review Focus 1 (liquidation):** the fixture can't liquidate (rise-ix 0.6.5 has no builder for
+  `liquidate_via_market_order`, and the fixture's markets set `max_liquidation_size_base_lots = 0`).
+  `liquidated_child_reused_clean` stands in a keeper-executed stop that closes the position at a
+  loss; the sweep returns the remainder and the reused child starts clean.
+- **Not asserted on chain:** `client_order_id = level` (the orderbook account doesn't store it; it is
+  set in `place_orders` and visible in Phoenix's fill events).

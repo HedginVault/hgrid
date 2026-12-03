@@ -66,7 +66,9 @@ Arguments:
 
 1. **Checks.**
    - `paused` does not hold `NEW_GRIDS`.
-   - `1 ≤ child_index ≤ 100`, and its bit isn't set in `children_in_use`.
+   - `1 ≤ child_index ≤ 100` (`InvalidChildIndex`), and its bit isn't set in `children_in_use`
+     (`ChildInUse`). In practice a child in use is refused first by its live Grid PDA ("already in
+     use"), since Anchor creates the Grid before it checks constraints.
    - `n ≥ 2`, `step > 0`, `size > 0`, `e ≤ n`, and the top price `lower + n × step` doesn't overflow.
    - `margin_amount > 0`.
 2. **Child.**
@@ -80,7 +82,8 @@ Arguments:
      child.
 3. **Fund.** Phoenix `transfer_collateral` of `margin_amount` from the cross account to the child.
 4. **Store.**
-   - Writes the parameters and `fee_bps = config.fee_bps`.
+   - Writes the parameters and `fee_bps = config.fee_bps`; `asset_id` is read from the orderbook's
+     header, so the band and stops always read the market's own position.
    - Works out the position band from the mode (accounts.md § What the mode becomes on chain).
    - Sets the bit in `children_in_use` and `open_grids + 1`. Status is `Running`.
 5. **Open (Long and Short only).** One order through Flight:
@@ -133,7 +136,10 @@ The relayer passes a **level index** and a side, never a price or a size. For ea
 
 Each check is a comparison against stored fields. There's no settle call, no mark-price read and no
 per-level state. One order through Flight costs about 85k CU (S8), so a call takes at most 12 orders
-(`MAX_ORDERS_PER_CALL`), leaving room in 1.4M CU for hgrid's own checks.
+(`MAX_ORDERS_PER_CALL`), leaving room in 1.4M CU for hgrid's own checks. Measured in hgrid: 5 orders
+414k CU, 12 orders 977k CU. Each proxied order allocates and Solana's heap never frees, so hgrid grows
+its heap upward to 256 KiB: a call of more than about five orders must carry ComputeBudget
+`RequestHeapFrame(262144)`; smaller calls and every other instruction need nothing.
 
 #### What a stolen relayer key can still do
 
@@ -297,6 +303,16 @@ sequenceDiagram
   grid changes.
 - **Pause:** `PLACE` stops all relayer placing, for example during an incident. Resting orders stay and
   owners can still exit. `NEW_GRIDS` stops creation.
+
+## Errors
+
+`HgridError`: `Unauthorized`, `NotRelayer`, `Paused`, `FeeTooHigh`, `NoPendingAdmin`,
+`InvalidGridParams` (bad parameters, inverted stop prices, an empty or over-long `place_orders`),
+`InvalidChildIndex`, `ChildInUse`, `ChildNotEmpty`, `GridNotRunning`, `GridNotStopped`, `GridStopped`,
+`LevelOutOfRange`, `PositionBandExceeded`, `PositionNotFlat`, `NoPosition` (`arm_stops`,
+`close_position` on a flat child), `OpenGridsRemain`, `TraderNotEmpty`, `InvalidPhoenixAccount`,
+`InvalidFlightAccount`, `OpeningNotFilled`, `StopArmed`, `NoStops`, `NothingToClaim`, `MathOverflow`.
+Errors of the shared CPI layer (`PhoenixCpiError`) start at 7000.
 
 ## Verified and open
 

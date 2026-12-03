@@ -120,7 +120,7 @@ funds or fee state.
 | `child_trader` | Pubkey | `["trader", user_account, [0, child_index]]`. |
 | `conditional_orders` | Pubkey | The child's conditional-orders account (stops). |
 | `orderbook` | Pubkey | Phoenix market. |
-| `asset_id` | u32 | Phoenix asset id of the market, for stops and the position read. |
+| `asset_id` | u32 | Phoenix asset id of the market, read from the orderbook header at creation; for stops and the position read. |
 | `mode` | u8 | `Neutral`, `Long`, `Short`. |
 | `status` | u8 | `Running`, `Halted`, `Stopped` (below). |
 | `lower_ticks` | u64 | Price of level 0. |
