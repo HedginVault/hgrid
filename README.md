@@ -20,7 +20,9 @@ can always exit; the protocol fee is a Phoenix Flight builder fee.
 
 ## Layout
 
-- `programs/hgrid`: the program
+- `programs/hgrid`: the program, laid out like the Hedgin vault: `lib.rs` (dispatch by role),
+  `instructions/` (one file per instruction, `<thing>_<action>`), `state/`, `protocol/` (Phoenix and
+  Flight account groups and CPI helpers), `utils/` (seeds, `validate!`, token helpers, grid math, heap)
 - `crates/phoenix-cpi`: Phoenix, Flight, Ember and Hawkeye CPIs for Anchor 1.2
 - `tests/handler`, `utils`: per-instruction QA scripts (TypeScript, see [QA handlers](#qa-handlers))
 - `tests/phoenix`: LiteSVM integration tests against the mainnet Phoenix, Ember, Hawkeye and Flight
@@ -51,28 +53,28 @@ prints the logs and compute units. It only sends when `SEND=true`.
 2. Set the wallet under `[provider]` in `Anchor.toml` and pick the cluster per run with
    `--provider.cluster <url>` (Anchor.toml stays on `localnet`).
 3. Fill in `tests/handler/params.ts`: market `SYMBOL`, `CHILD_INDEX`, `FLIGHT_BUILDER_AUTHORITY`
-   (required by initialize-config), grid prices in USD and sizes in base units (converted to ticks
+   (required by config-initialize), grid prices in USD and sizes in base units (converted to ticks
    and lots with the market's Phoenix parameters), amounts in USDC. `PLACE_ORDERS` is a list of
    `{ level, side }`; empty places bids below the start level and asks above it (12 at most).
 4. Run a handler by kebab-case name:
 
 ```sh
 anchor run status --provider.cluster <url>                     # read-only
-anchor run create-grid --provider.cluster <url>                # simulate only
-SEND=true anchor run create-grid --provider.cluster <url>      # simulate and send
-CLOSE_DIRECT=true anchor run close-position --provider.cluster <url>  # skip Flight
+anchor run grid-create --provider.cluster <url>                # simulate only
+SEND=true anchor run grid-create --provider.cluster <url>      # simulate and send
+CLOSE_DIRECT=true anchor run grid-close-position --provider.cluster <url>  # skip Flight
 ```
 
-Full flow: `initialize-config` → `init-user` → `phoenix-onboard` → `deposit` → `create-grid` →
-`place-orders` → (`set-stops`, `arm-stops`, `add-margin`, `cancel-orders`, `halt-grid`) →
-`stop-grid` → `close-position` → `close-grid` → `withdraw` (→ `claim-withdrawal` if queued) →
-`close-user`. Relayer handlers (`place-orders`, `cancel-orders`, `halt-grid`, `arm-stops`) need the
+Full flow: `config-initialize` → `user-initialize` → `phoenix-onboard` → `user-deposit` → `grid-create` →
+`grid-place-orders` → (`grid-set-stops`, `grid-arm-stops`, `grid-add-margin`, `grid-cancel-orders`, `grid-halt`) →
+`grid-stop` → `grid-close-position` → `grid-close` → `user-withdraw` (→ `user-claim-withdrawal` if queued) →
+`user-close`. Relayer handlers (`grid-place-orders`, `grid-cancel-orders`, `grid-halt`, `grid-arm-stops`) need the
 wallet in `config.relayers`; set `OWNER` to act on another wallet's UserAccount.
 
 Actions that aren't program instructions:
 
 - `phoenix-onboard`: onboards the UserAccount's cross trader through Phoenix's builder API
-  (mainnet; PDA traders need it after `init-user`, children inherit through `sync_parent_to_child`).
+  (mainnet; PDA traders need it after `user-initialize`, children inherit through `sync_parent_to_child`).
 - `builder-claim-fees`: accepts the Phoenix escrow requests that pay maker-fill builder fees,
   signed by the builder authority.
 - `status`: config, UserAccount, grids, children and resting orders (orders from Phoenix's indexer,
@@ -92,4 +94,4 @@ CLI 3.1 also refuses to deploy a v3 `hgrid.so`; build a copy with
 
 - The builder authority claims pending maker-fill fees (Phoenix `AcceptEscrowRequest`).
 - `MAX_FEE_BPS` (10) must stay at or below Flight's global fee cap.
-- Relayer `place_orders` calls of more than about five orders add `RequestHeapFrame(262144)`.
+- Relayer `grid_place_orders` calls of more than about five orders add `RequestHeapFrame(262144)`.

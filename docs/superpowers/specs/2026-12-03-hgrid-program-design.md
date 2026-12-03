@@ -113,16 +113,16 @@ can't be half-built. This is the pilot's rule ("market order first, then the lim
 - The Grid PDA is seeded by child index (`["grid", user_account, [child_index]]`). The app picks the
   child; the program tracks children in two bitmaps on the UserAccount (registered, in use) and requires
   a reused child to be empty.
-- `sync_parent_to_child` runs on every `create_grid`, not only on registration, so a reused child picks
+- `sync_parent_to_child` runs on every `grid_create`, not only on registration, so a reused child picks
   up the parent's current capabilities.
-- `add_margin` exists (cross → child); there is no partial margin removal, because Phoenix's sweep
+- `grid_add_margin` exists (cross → child); there is no partial margin removal, because Phoenix's sweep
   needs the child flat.
 - `client_order_id = level`, so the relayer can map Phoenix orders back to levels.
-- `halt_grid` cancels only and leaves the stop in place. A halted grid isn't resumed; the owner stops
+- `grid_halt` cancels only and leaves the stop in place. A halted grid isn't resumed; the owner stops
   and closes it.
-- `close_position` is the owner's reduce-only IOC for leftovers. It goes through Flight, so it pays the
+- `grid_close_position` is the owner's reduce-only IOC for leftovers. It goes through Flight, so it pays the
   builder fee like any fill.
-- `close_user` leaves the Phoenix traders behind; `init_user` reuses them. Phoenix 0.6.5 lists
+- `user_close` leaves the Phoenix traders behind; `user_initialize` reuses them. Phoenix 0.6.5 lists
   `close_trader_account`, a possible future rent refund (untested, out of scope).
 - The cross account is registered with 32 positions, Phoenix's minimum, since it holds none in hgrid's
   use.
