@@ -6,3 +6,6 @@ node_modules
 test-ledger
 .yarn
 .surfpool
+
+# program keypairs (secret keys)
+HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC.json

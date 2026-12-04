@@ -15,7 +15,7 @@ pub use instructions::*;
 pub use state::*;
 pub use utils::*;
 
-declare_id!("CgwmnNvQEZcetBjkD283ZSZZLnKF1KbQAgkqMkf6VGNr");
+declare_id!("HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC");
 
 #[program]
 pub mod hgrid {

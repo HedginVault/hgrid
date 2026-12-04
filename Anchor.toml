@@ -7,7 +7,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-hgrid = "CgwmnNvQEZcetBjkD283ZSZZLnKF1KbQAgkqMkf6VGNr"
+hgrid = "HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC"
 
 [provider]
 cluster = "localnet"

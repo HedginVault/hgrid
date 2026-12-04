@@ -40,7 +40,7 @@ pub const FLIGHT_MAX_FEE_CAP_BPS: u64 = 100;
 pub const BUILDER_FEE_BPS: u64 = 5;
 
 pub const HGRID_PROGRAM_ID: Pubkey =
-    Pubkey::from_str_const("CgwmnNvQEZcetBjkD283ZSZZLnKF1KbQAgkqMkf6VGNr");
+    Pubkey::from_str_const("HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC");
 pub const TOKEN_PROGRAM: Pubkey =
     Pubkey::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 pub const ASSOCIATED_TOKEN_PROGRAM: Pubkey =
