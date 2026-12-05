@@ -3,8 +3,6 @@ use hgrid::{GridMode, HaltReason, Side::*};
 use hgrid_phoenix_tests::*;
 use phoenix_cpi::PhoenixSide;
 
-const ETH: &str = "ETH";
-
 fn warp_all(h: &mut HgridHarness, slots: u64, sol: f64, eth: f64) {
     h.warp(slots, sol);
     h.move_price(ETH, eth);
@@ -63,8 +61,10 @@ fn two_users_three_grids() {
 
     // B: Short on ETH, $3,450..$3,550 by $10
     let short = hgrid::GridCreateArgs {
-        child_index: 1,
-        margin_amount: 3_000 * USDC,
+        margin: hgrid::GridMarginArgs::Isolated {
+            child_index: 1,
+            amount: 3_000 * USDC,
+        },
         mode: GridMode::Short,
         lower_ticks: h.price_ticks(ETH, 3_450.0),
         step_ticks: h.price_ticks(ETH, 10.0),

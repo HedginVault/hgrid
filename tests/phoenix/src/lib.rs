@@ -31,6 +31,8 @@ use phoenix_rise_litesvm_test::{
 
 pub const USDC: u64 = 1_000_000;
 pub const SOL: &str = "SOL";
+pub const ETH: &str = "ETH";
+pub const BTC: &str = "BTC";
 /// Fixture actor that crosses the book against our resting orders.
 pub const TAKER: &str = "taker0";
 /// Fixture actor registered as the Flight builder (its trader collects the builder fee).

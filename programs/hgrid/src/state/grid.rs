@@ -11,6 +11,15 @@ pub enum GridMode {
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, InitSpace, Clone, Copy, Debug, PartialEq, Eq)]
+/// Where the grid's position lives, see accounts.md.
+pub enum MarginMode {
+    /// On its own isolated child, funded from the cross trader: its loss is capped by its margin.
+    Isolated,
+    /// On the cross trader itself, backed by the user's whole cross balance; one per market.
+    Cross,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, InitSpace, Clone, Copy, Debug, PartialEq, Eq)]
 /// Running takes orders; Halted (by the relayer) and Stopped (by the owner) don't.
 pub enum GridStatus {
     Running,
@@ -45,8 +54,9 @@ impl From<Side> for phoenix_cpi::PhoenixSide {
 
 pub struct NewGridArgs {
     pub user_account: Pubkey,
+    pub margin_mode: MarginMode,
     pub child_index: u8,
-    pub child_trader: Pubkey,
+    pub trader: Pubkey,
     pub conditional_orders: Pubkey,
     pub orderbook: Pubkey,
     pub asset_id: u32,
@@ -71,13 +81,16 @@ pub struct NewGridArgs {
 #[account]
 #[derive(InitSpace)]
 pub struct Grid {
-    /// The UserAccount whose child trades the grid.
+    /// The UserAccount whose trader trades the grid.
     pub user_account: Pubkey,
-    /// Phoenix subaccount index of the child, 1..=100.
+    /// Isolated (its own child) or Cross (the cross trader), fixed at creation.
+    pub margin_mode: MarginMode,
+    /// Phoenix subaccount index of the trader: the child's 1..=100, or 0 for the cross trader.
     pub child_index: u8,
-    /// The isolated child trader the grid trades on.
-    pub child_trader: Pubkey,
-    /// The child's conditional-orders account, which holds the grid's stop.
+    /// The Phoenix trader the grid trades on: its isolated child, or the cross trader.
+    pub trader: Pubkey,
+    /// The trader's conditional-orders account, which holds the grid's stop. A cross trader's
+    /// holds the stops of all its cross grids, one per market.
     pub conditional_orders: Pubkey,
     /// The Phoenix orderbook the grid trades.
     pub orderbook: Pubkey,
@@ -103,7 +116,7 @@ pub struct Grid {
     pub max_short_lots: u64,
     /// Builder fee charged through Flight on the grid's orders, denoted in basis points.
     pub fee_bps: u16,
-    /// Margin moved from the cross trader into the child, in quote lots.
+    /// Margin moved from the cross trader into the child, in quote lots; 0 for Cross.
     pub margin_quote_lots: u64,
     /// Signed base lots the opening order filled; 0 for Neutral.
     pub open_base_lots: i64,
@@ -117,20 +130,22 @@ pub struct Grid {
     pub halt_reason: HaltReason,
     /// Unix timestamp of `grid_create`.
     pub created_at: i64,
-    /// PDA bump of `["grid", user_account, [child_index]]`.
+    /// PDA bump of [Grid::seed]: `["grid", user_account, [child_index]]` (Isolated) or
+    /// `["grid", user_account, [0, asset_id (u32 LE)]]` (Cross).
     pub bump: u8,
     /// Layout version, see [GRID_VERSION].
     pub version: u8,
     /// Room for future fields.
-    reserve: [u8; 64],
+    reserve: [u8; 63],
 }
 
 impl Grid {
     pub fn new(args: NewGridArgs) -> Self {
         Self {
             user_account: args.user_account,
+            margin_mode: args.margin_mode,
             child_index: args.child_index,
-            child_trader: args.child_trader,
+            trader: args.trader,
             conditional_orders: args.conditional_orders,
             orderbook: args.orderbook,
             asset_id: args.asset_id,
@@ -153,8 +168,36 @@ impl Grid {
             created_at: args.created_at,
             bump: args.bump,
             version: GRID_VERSION,
-            reserve: [0; 64],
+            reserve: [0; 63],
         }
+    }
+
+    /// The last seed of a Grid PDA, after `"grid"` and the UserAccount: the child index for an
+    /// isolated grid, or 0 and the market's asset id for a cross grid (one per market). The
+    /// lengths differ, so the two kinds never share an address.
+    pub fn seed(margin_mode: MarginMode, child_index: u8, asset_id: u32) -> Vec<u8> {
+        match margin_mode {
+            MarginMode::Isolated => vec![child_index],
+            MarginMode::Cross => {
+                let mut seed = vec![0];
+                seed.extend_from_slice(&asset_id.to_le_bytes());
+                seed
+            }
+        }
+    }
+
+    /// The isolated child this grid holds, `None` for a cross grid.
+    pub fn child(&self) -> Option<u8> {
+        (self.margin_mode == MarginMode::Isolated).then_some(self.child_index)
+    }
+
+    pub fn validate_isolated(&self) -> Result<()> {
+        validate!(
+            self.margin_mode == MarginMode::Isolated,
+            HgridError::CrossGrid
+        )?;
+
+        Ok(())
     }
 
     pub fn has_stops(&self) -> bool {

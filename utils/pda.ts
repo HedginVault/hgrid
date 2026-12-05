@@ -15,8 +15,16 @@ export const getConfigPda = () => find([Buffer.from("config")]);
 
 export const getUserAccountPda = (owner: PublicKey) => find([Buffer.from("user"), owner.toBuffer()]);
 
+/// An isolated grid: `["grid", user_account, [child_index]]`.
 export const getGridPda = (userAccount: PublicKey, childIndex: number) =>
   find([Buffer.from("grid"), userAccount.toBuffer(), Buffer.from([childIndex])]);
+
+/// A cross grid, one per market: `["grid", user_account, [0, asset_id (u32 LE)]]`.
+export const getCrossGridPda = (userAccount: PublicKey, assetId: number) => {
+  const seed = Buffer.alloc(5);
+  seed.writeUInt32LE(assetId, 1);
+  return find([Buffer.from("grid"), userAccount.toBuffer(), seed]);
+};
 
 export const getProgramDataPda = () => find([HGRID_PROGRAM_ID.toBuffer()], BPF_LOADER_UPGRADEABLE);
 

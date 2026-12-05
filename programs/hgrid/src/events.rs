@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::state::{GridMode, HaltReason};
+use crate::state::{GridMode, HaltReason, MarginMode};
 
 #[event]
 pub struct ConfigUpdated {
@@ -41,6 +41,8 @@ pub struct WithdrawalClaimed {
 pub struct GridCreated {
     pub user: Pubkey,
     pub grid: Pubkey,
+    pub margin_mode: MarginMode,
+    /// 0 for a cross grid.
     pub child_index: u8,
     pub orderbook: Pubkey,
     pub mode: GridMode,

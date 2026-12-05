@@ -15,7 +15,14 @@ import {
   USDC_MINT,
 } from "../../utils/constants";
 import { flightAccounts } from "../../utils/flight";
-import { getConditionalOrdersPda, getConfigPda, getGridPda, getTraderPda, getUserAccountPda } from "../../utils/pda";
+import {
+  getConditionalOrdersPda,
+  getConfigPda,
+  getCrossGridPda,
+  getGridPda,
+  getTraderPda,
+  getUserAccountPda,
+} from "../../utils/pda";
 import { getPhoenixExchange, getPhoenixMarket, PhoenixExchange, PhoenixMarket } from "../../utils/phoenix";
 import { CHILD_INDEX, OWNER, SYMBOL } from "./params";
 import { connection, log, orWallet, program, wallet } from "./setup";
@@ -34,19 +41,23 @@ export const marketAccounts = (exchange: PhoenixExchange, market: PhoenixMarket)
   splineCollection: market.splineCollection,
 });
 
-/// The owner's hgrid and Phoenix addresses: UserAccount, cross trader (subaccount 0), the child
-/// trader and grid of `childIndex`, and the UserAccount's USDC / canonical ATAs.
-export function userAddresses(owner: PublicKey, childIndex: number, canonicalMint: PublicKey) {
+/// The owner's hgrid and Phoenix addresses: UserAccount, cross trader (subaccount 0), the grid's
+/// trader and grid (child `childIndex`, or the cross grid on `assetId` when `childIndex` is 0),
+/// and the UserAccount's USDC / canonical ATAs.
+export function userAddresses(owner: PublicKey, childIndex: number, assetId: number, canonicalMint: PublicKey) {
   const account = getUserAccountPda(owner);
-  const child = getTraderPda(account, childIndex);
+  const cross = getTraderPda(account, 0);
+  const isCross = childIndex === 0;
+  const trader = isCross ? cross : getTraderPda(account, childIndex);
   return {
     owner,
     account,
-    cross: getTraderPda(account, 0),
+    cross,
     childIndex,
-    child,
-    conditionalOrders: getConditionalOrdersPda(child),
-    grid: getGridPda(account, childIndex),
+    isCross,
+    trader,
+    conditionalOrders: getConditionalOrdersPda(trader),
+    grid: isCross ? getCrossGridPda(account, assetId) : getGridPda(account, childIndex),
     ownerUsdc: getAssociatedTokenAddressSync(USDC_MINT, owner, true),
     userUsdc: getAssociatedTokenAddressSync(USDC_MINT, account, true),
     userCanonical: getAssociatedTokenAddressSync(canonicalMint, account, true),
@@ -61,7 +72,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
   const exchange = await getPhoenixExchange(connection);
   const market = await getPhoenixMarket(SYMBOL);
   const config = await fetchConfig();
-  const user = userAddresses(owner, childIndex, exchange.canonicalMint);
+  const user = userAddresses(owner, childIndex, market.assetId, exchange.canonicalMint);
   const grid = await program.account.grid.fetchNullable(user.grid);
 
   if (grid && !grid.orderbook.equals(market.orderbook))
@@ -69,7 +80,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
 
   log("Owner", user.owner);
   log("UserAccount", user.account);
-  log("Child", `${childIndex} ${user.child.toBase58()}`);
+  log(user.isCross ? "Cross" : `Child ${childIndex}`, user.trader);
   log("Grid", user.grid);
 
   const requireConfig = () => {
@@ -160,7 +171,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     userAccount: user.account,
     grid: user.grid,
     crossTrader: user.cross,
-    childTrader: user.child,
+    trader: user.trader,
     conditionalOrders: user.conditionalOrders,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
@@ -173,7 +184,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     userAccount: user.account,
     grid: user.grid,
     crossTrader: user.cross,
-    childTrader: user.child,
+    trader: user.trader,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
   });
@@ -182,7 +193,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     owner: signer,
     userAccount: user.account,
     grid: user.grid,
-    childTrader: user.child,
+    trader: user.trader,
     conditionalOrders: user.conditionalOrders,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
@@ -193,7 +204,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     owner: signer,
     userAccount: user.account,
     grid: user.grid,
-    childTrader: user.child,
+    trader: user.trader,
     conditionalOrders: user.conditionalOrders,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
@@ -205,7 +216,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     config: getConfigPda(),
     userAccount: user.account,
     grid: user.grid,
-    childTrader: user.child,
+    trader: user.trader,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
   });
@@ -215,7 +226,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     userAccount: user.account,
     grid: user.grid,
     crossTrader: user.cross,
-    childTrader: user.child,
+    trader: user.trader,
     phoenix: phoenixAccounts(),
     market: marketAccounts(exchange, market),
   });
@@ -226,7 +237,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     config: getConfigPda(),
     userAccount: user.account,
     grid: user.grid,
-    childTrader: user.child,
+    trader: user.trader,
   });
 
   const gridPlaceOrders = (relayer = wallet.publicKey) => ({
@@ -260,7 +271,8 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
     user,
     grid,
     requireGrid: () => {
-      if (!grid) throw new Error(`No grid at child ${childIndex}, run grid-create first`);
+      if (!grid)
+        throw new Error(`No ${user.isCross ? "cross grid" : `grid at child ${childIndex}`}, run grid-create first`);
       return grid;
     },
     accounts: {

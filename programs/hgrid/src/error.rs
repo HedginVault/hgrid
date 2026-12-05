@@ -31,9 +31,9 @@ pub enum HgridError {
     LevelOutOfRange,
     #[msg("Order would take the position past the grid's band")]
     PositionBandExceeded,
-    #[msg("Child still holds a position")]
+    #[msg("Trader still holds a position on the grid's market")]
     PositionNotFlat,
-    #[msg("Child holds no position")]
+    #[msg("Trader holds no position on the grid's market")]
     NoPosition,
     #[msg("Close the user's grids first")]
     OpenGridsRemain,
@@ -51,6 +51,12 @@ pub enum HgridError {
     NoStops,
     #[msg("Nothing to claim")]
     NothingToClaim,
+    #[msg("Market is isolated-only; use an isolated grid")]
+    IsolatedOnlyMarket,
+    #[msg("Not possible on a cross grid")]
+    CrossGrid,
+    #[msg("Cross trader already holds a position or stop on this market")]
+    CrossMarketInUse,
     #[msg("Arithmetic overflow")]
     MathOverflow,
 }

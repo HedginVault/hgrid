@@ -6,8 +6,8 @@ use anchor_lang::{
 };
 use ::hgrid::{
     accounts as acc, instruction as ixs, CancelArg, ConfigInitializeArgs, ConfigUpdateArgs, Grid,
-    GridClosePositionArgs, GridCreateArgs, GridMode, GridSetStopsArgs, HaltReason, PlaceOrder,
-    ProtocolConfig, Side, UserAccount,
+    GridClosePositionArgs, GridCreateArgs, GridMarginArgs, GridMode, GridSetStopsArgs, HaltReason,
+    MarginMode, PlaceOrder, ProtocolConfig, Side, UserAccount,
 };
 use phoenix_cpi::{
     conditional_orders_address, trader_address, EMBER_PROGRAM_ID, EMBER_STATE, EMBER_VAULT,
@@ -38,13 +38,37 @@ pub struct User {
     pub usdc: Pubkey,
 }
 
+/// The trader a grid runs on: an isolated child (a plain `u8` converts), or the cross trader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Child(u8),
+    Cross,
+}
+
+pub const CROSS: Slot = Slot::Cross;
+
+impl From<u8> for Slot {
+    fn from(index: u8) -> Self {
+        Slot::Child(index)
+    }
+}
+
 impl User {
     pub fn child(&self, index: u8) -> Pubkey {
         trader_address(&self.account, index)
     }
 
+    /// The isolated grid on child `index`.
     pub fn grid(&self, index: u8) -> Pubkey {
         grid_address(&self.account, index)
+    }
+
+    /// The Phoenix trader of `slot`.
+    pub fn trader(&self, slot: impl Into<Slot>) -> Pubkey {
+        match slot.into() {
+            Slot::Child(index) => self.child(index),
+            Slot::Cross => self.cross,
+        }
     }
 }
 
@@ -69,7 +93,14 @@ pub fn user_address(owner: &Pubkey) -> Pubkey {
 }
 
 pub fn grid_address(user_account: &Pubkey, index: u8) -> Pubkey {
-    Pubkey::find_program_address(&[b"grid", user_account.as_ref(), &[index]], &HGRID_PROGRAM_ID).0
+    let seed = Grid::seed(MarginMode::Isolated, index, 0);
+    Pubkey::find_program_address(&[b"grid", user_account.as_ref(), &seed], &HGRID_PROGRAM_ID).0
+}
+
+/// The user's cross grid on market `asset_id`.
+pub fn cross_grid_address(user_account: &Pubkey, asset_id: u32) -> Pubkey {
+    let seed = Grid::seed(MarginMode::Cross, 0, asset_id);
+    Pubkey::find_program_address(&[b"grid", user_account.as_ref(), &seed], &HGRID_PROGRAM_ID).0
 }
 
 pub fn ok(label: &str, result: &TxResult) {
@@ -93,8 +124,10 @@ pub fn has_log(result: &TxResult, needle: &str) -> bool {
 /// Neutral SOL grid around $150: levels $145..$155 by $1, 1 SOL a level, start in the middle.
 pub fn sol_args(h: &HgridHarness, child_index: u8, mode: GridMode, margin: u64) -> GridCreateArgs {
     GridCreateArgs {
-        child_index,
-        margin_amount: margin,
+        margin: GridMarginArgs::Isolated {
+            child_index,
+            amount: margin,
+        },
         mode,
         lower_ticks: h.price_ticks(SOL, 145.0),
         step_ticks: h.price_ticks(SOL, 1.0),
@@ -110,7 +143,54 @@ pub fn sol_args(h: &HgridHarness, child_index: u8, mode: GridMode, margin: u64) 
     }
 }
 
+/// A cross grid on `symbol` around `mid_usd`: 10 levels `step_usd` apart, start in the middle,
+/// `size_lots` a level, opening (Long/Short) capped 2% past the mid.
+pub fn cross_args(
+    h: &HgridHarness,
+    symbol: &str,
+    mode: GridMode,
+    mid_usd: f64,
+    step_usd: f64,
+    size_lots: u64,
+) -> GridCreateArgs {
+    GridCreateArgs {
+        margin: GridMarginArgs::Cross {
+            asset_id: h.asset_id(symbol),
+        },
+        mode,
+        lower_ticks: h.price_ticks(symbol, mid_usd - 5.0 * step_usd),
+        step_ticks: h.price_ticks(symbol, step_usd),
+        levels: 10,
+        size_lots,
+        start_level: 5,
+        open_worst_price_ticks: match mode {
+            GridMode::Short => h.price_ticks(symbol, mid_usd * 0.98),
+            _ => h.price_ticks(symbol, mid_usd * 1.02),
+        },
+        stop_loss_ticks: 0,
+        take_profit_ticks: 0,
+    }
+}
+
+/// Cross SOL grid with [sol_args]' levels.
+pub fn sol_cross_args(h: &HgridHarness, mode: GridMode) -> GridCreateArgs {
+    GridCreateArgs {
+        margin: GridMarginArgs::Cross {
+            asset_id: h.asset_id(SOL),
+        },
+        ..sol_args(h, 0, mode, 0)
+    }
+}
+
 impl HgridHarness {
+    /// The grid of `user` on `slot`: the isolated grid of a child, or the cross grid on `symbol`.
+    pub fn grid_key(&self, user: &User, slot: impl Into<Slot>, symbol: &str) -> Pubkey {
+        match slot.into() {
+            Slot::Child(index) => user.grid(index),
+            Slot::Cross => cross_grid_address(&user.account, self.asset_id(symbol)),
+        }
+    }
+
     /// Harness with hgrid's config initialized: fee 5 bps, one relayer, the fixture builder.
     pub fn with_config() -> Self {
         let mut h = Self::without_config();
@@ -444,16 +524,24 @@ impl HgridHarness {
     // Grid owner
 
     pub fn grid_create_ix(&self, user: &User, symbol: &str, args: GridCreateArgs) -> Instruction {
-        let child = user.child(args.child_index);
+        let slot = match args.margin {
+            GridMarginArgs::Isolated { child_index, .. } => Slot::Child(child_index),
+            GridMarginArgs::Cross { .. } => Slot::Cross,
+        };
+        let trader = user.trader(slot);
+        let grid = match args.margin {
+            GridMarginArgs::Isolated { child_index, .. } => user.grid(child_index),
+            GridMarginArgs::Cross { asset_id } => cross_grid_address(&user.account, asset_id),
+        };
         self.hgrid_ix(
             acc::GridCreate {
                 owner: user.key,
                 config: config_address(),
                 user_account: user.account,
-                grid: user.grid(args.child_index),
+                grid,
                 cross_trader: user.cross,
-                child_trader: child,
-                conditional_orders: conditional_orders_address(&child),
+                trader,
+                conditional_orders: conditional_orders_address(&trader),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
                 flight: self.flight_accounts(),
@@ -470,14 +558,14 @@ impl HgridHarness {
     }
 
     /// `grid_add_margin` on `user`'s grid `index`, signed by `signer_seed`.
-    pub fn grid_add_margin_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str, amount: u64) -> Instruction {
+    pub fn grid_add_margin_ix(&self, user: &User, signer_seed: &str, index: impl Into<Slot> + Copy, symbol: &str, amount: u64) -> Instruction {
         self.hgrid_ix(
             acc::GridAddMargin {
                 owner: self.signer(signer_seed),
                 user_account: user.account,
-                grid: user.grid(index),
+                grid: self.grid_key(user, index, symbol),
                 cross_trader: user.cross,
-                child_trader: user.child(index),
+                trader: user.trader(index),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
             },
@@ -486,7 +574,7 @@ impl HgridHarness {
         )
     }
 
-    pub fn grid_add_margin(&mut self, user: &User, index: u8, symbol: &str, amount: u64) -> TxResult {
+    pub fn grid_add_margin(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, amount: u64) -> TxResult {
         let ix = self.grid_add_margin_ix(user, &user.seed.clone(), index, symbol, amount);
         self.send(&[ix], &user.seed)
     }
@@ -496,18 +584,18 @@ impl HgridHarness {
         &self,
         user: &User,
         signer_seed: &str,
-        index: u8,
+        index: impl Into<Slot> + Copy,
         symbol: &str,
         stop_loss_ticks: u64,
         take_profit_ticks: u64,
     ) -> Instruction {
-        let child = user.child(index);
+        let child = user.trader(index);
         self.hgrid_ix(
             acc::GridSetStops {
                 owner: self.signer(signer_seed),
                 user_account: user.account,
-                grid: user.grid(index),
-                child_trader: child,
+                grid: self.grid_key(user, index, symbol),
+                trader: child,
                 conditional_orders: conditional_orders_address(&child),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
@@ -523,20 +611,20 @@ impl HgridHarness {
         )
     }
 
-    pub fn grid_set_stops(&mut self, user: &User, index: u8, symbol: &str, stop_loss_ticks: u64, take_profit_ticks: u64) -> TxResult {
+    pub fn grid_set_stops(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, stop_loss_ticks: u64, take_profit_ticks: u64) -> TxResult {
         let ix = self.grid_set_stops_ix(user, &user.seed.clone(), index, symbol, stop_loss_ticks, take_profit_ticks);
         self.send(&[ix], &user.seed)
     }
 
     /// `grid_stop` on `user`'s grid `index`, signed by `signer_seed`.
-    pub fn grid_stop_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str) -> Instruction {
-        let child = user.child(index);
+    pub fn grid_stop_ix(&self, user: &User, signer_seed: &str, index: impl Into<Slot> + Copy, symbol: &str) -> Instruction {
+        let child = user.trader(index);
         self.hgrid_ix(
             acc::GridStop {
                 owner: self.signer(signer_seed),
                 user_account: user.account,
-                grid: user.grid(index),
-                child_trader: child,
+                grid: self.grid_key(user, index, symbol),
+                trader: child,
                 conditional_orders: conditional_orders_address(&child),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
@@ -546,7 +634,7 @@ impl HgridHarness {
         )
     }
 
-    pub fn grid_stop(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
+    pub fn grid_stop(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str) -> TxResult {
         let ix = self.grid_stop_ix(user, &user.seed.clone(), index, symbol);
         self.send(&[ix], &user.seed)
     }
@@ -558,7 +646,7 @@ impl HgridHarness {
         &self,
         user: &User,
         signer_seed: &str,
-        index: u8,
+        index: impl Into<Slot> + Copy,
         symbol: &str,
         lots: u64,
         worst_price_ticks: u64,
@@ -570,8 +658,8 @@ impl HgridHarness {
             owner: self.signer(signer_seed),
             config: config_address(),
             user_account: user.account,
-            grid: user.grid(index),
-            child_trader: user.child(index),
+            grid: self.grid_key(user, index, symbol),
+            trader: user.trader(index),
             phoenix: self.phoenix_accounts(),
             market: self.market_accounts(symbol),
             flight_program: some(flight.flight_program),
@@ -590,25 +678,25 @@ impl HgridHarness {
         )
     }
 
-    pub fn grid_close_position(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
+    pub fn grid_close_position(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
         let ix = self.grid_close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, true);
         self.send(&[ix], &user.seed)
     }
 
     /// `grid_close_position` without Flight: no builder fee.
-    pub fn grid_close_position_direct(&mut self, user: &User, index: u8, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
+    pub fn grid_close_position_direct(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, lots: u64, worst_price_ticks: u64) -> TxResult {
         let ix = self.grid_close_position_ix(user, &user.seed.clone(), index, symbol, lots, worst_price_ticks, false);
         self.send(&[ix], &user.seed)
     }
 
-    pub fn grid_close_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str) -> Instruction {
+    pub fn grid_close_ix(&self, user: &User, signer_seed: &str, index: impl Into<Slot> + Copy, symbol: &str) -> Instruction {
         self.hgrid_ix(
             acc::GridClose {
                 owner: self.signer(signer_seed),
                 user_account: user.account,
-                grid: user.grid(index),
+                grid: self.grid_key(user, index, symbol),
                 cross_trader: user.cross,
-                child_trader: user.child(index),
+                trader: user.trader(index),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
             },
@@ -617,7 +705,7 @@ impl HgridHarness {
         )
     }
 
-    pub fn grid_close(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
+    pub fn grid_close(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str) -> TxResult {
         let ix = self.grid_close_ix(user, &user.seed.clone(), index, symbol);
         self.send(&[ix], &user.seed)
     }
@@ -625,7 +713,7 @@ impl HgridHarness {
     // Relayer
 
     /// `grid_place_orders` on `user`'s grid `index`, signed by `signer_seed`.
-    pub fn grid_place_orders_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str, orders: &[(u16, Side)]) -> Instruction {
+    pub fn grid_place_orders_ix(&self, user: &User, signer_seed: &str, index: impl Into<Slot> + Copy, symbol: &str, orders: &[(u16, Side)]) -> Instruction {
         let orders = orders
             .iter()
             .map(|(level, side)| PlaceOrder { level: *level, side: *side })
@@ -635,8 +723,8 @@ impl HgridHarness {
                 relayer: self.signer(signer_seed),
                 config: config_address(),
                 user_account: user.account,
-                grid: user.grid(index),
-                child_trader: user.child(index),
+                grid: self.grid_key(user, index, symbol),
+                trader: user.trader(index),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
                 flight: self.flight_accounts(),
@@ -646,19 +734,19 @@ impl HgridHarness {
         )
     }
 
-    pub fn grid_place_orders(&mut self, user: &User, index: u8, symbol: &str, orders: &[(u16, Side)]) -> TxResult {
+    pub fn grid_place_orders(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, orders: &[(u16, Side)]) -> TxResult {
         let ix = self.grid_place_orders_ix(user, RELAYER, index, symbol, orders);
         self.send(&[heap_frame_ix(256 * 1024), ix], RELAYER)
     }
 
-    pub fn grid_cancel_orders(&mut self, user: &User, index: u8, symbol: &str, mode: CancelArg) -> TxResult {
+    pub fn grid_cancel_orders(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, mode: CancelArg) -> TxResult {
         let ix = self.hgrid_ix(
             acc::GridCancelOrders {
                 relayer: self.signer(RELAYER),
                 config: config_address(),
                 user_account: user.account,
-                grid: user.grid(index),
-                child_trader: user.child(index),
+                grid: self.grid_key(user, index, symbol),
+                trader: user.trader(index),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
             },
@@ -668,14 +756,14 @@ impl HgridHarness {
         self.send(&[ix], RELAYER)
     }
 
-    pub fn grid_halt(&mut self, user: &User, index: u8, symbol: &str, reason: HaltReason) -> TxResult {
+    pub fn grid_halt(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, reason: HaltReason) -> TxResult {
         let ix = self.hgrid_ix(
             acc::GridHalt {
                 relayer: self.signer(RELAYER),
                 config: config_address(),
                 user_account: user.account,
-                grid: user.grid(index),
-                child_trader: user.child(index),
+                grid: self.grid_key(user, index, symbol),
+                trader: user.trader(index),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
             },
@@ -686,15 +774,15 @@ impl HgridHarness {
     }
 
     /// `grid_arm_stops` on `user`'s grid `index`, signed by `signer_seed`.
-    pub fn grid_arm_stops_ix(&self, user: &User, signer_seed: &str, index: u8, symbol: &str) -> Instruction {
-        let child = user.child(index);
+    pub fn grid_arm_stops_ix(&self, user: &User, signer_seed: &str, index: impl Into<Slot> + Copy, symbol: &str) -> Instruction {
+        let child = user.trader(index);
         self.hgrid_ix(
             acc::GridArmStops {
                 relayer: self.signer(signer_seed),
                 config: config_address(),
                 user_account: user.account,
-                grid: user.grid(index),
-                child_trader: child,
+                grid: self.grid_key(user, index, symbol),
+                trader: child,
                 conditional_orders: conditional_orders_address(&child),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
@@ -705,17 +793,41 @@ impl HgridHarness {
         )
     }
 
-    pub fn grid_arm_stops(&mut self, user: &User, index: u8, symbol: &str) -> TxResult {
+    pub fn grid_arm_stops(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str) -> TxResult {
         let ix = self.grid_arm_stops_ix(user, RELAYER, index, symbol);
         self.send(&[ix], RELAYER)
     }
 
-    /// Index of the armed conditional order on `user`'s child `index`, if any.
-    pub fn armed_stop(&self, user: &User, index: u8) -> Option<u8> {
+    /// Sets the `isolated_only` risk parameter of `symbol`'s market in the perp asset map.
+    pub fn set_isolated_only(&mut self, symbol: &str, isolated_only: bool) {
+        use phoenix_cpi::perp_asset_map_layout::*;
+
+        let address = self.exchange.perp_asset_map;
+        let orderbook = self.market(symbol).orderbook;
+        let mut account = self.ctx.svm.get_account(&address).unwrap();
+        let slots = u32::from_le_bytes(account.data[SLOTS_USED..SLOTS_USED + 4].try_into().unwrap());
+        let entry = (0..slots as usize)
+            .map(|i| HEADER_LEN + i * ENTRY_LEN)
+            .find(|entry| account.data[entry + MARKET_ACCOUNT..entry + MARKET_ACCOUNT + 32] == *orderbook.as_ref())
+            .expect("market in the perp asset map");
+        account.data[entry + ISOLATED_ONLY] = isolated_only as u8;
+        self.ctx.svm.set_account(address, account).unwrap();
+    }
+
+    /// Index of the armed conditional order on `user`'s trader `index`, on any market.
+    pub fn armed_stop(&self, user: &User, index: impl Into<Slot> + Copy) -> Option<u8> {
         let data = self
             .ctx
-            .account_data(&conditional_orders_address(&user.child(index)));
-        phoenix_cpi::parse_armed_conditional_order(&data)
+            .account_data(&conditional_orders_address(&user.trader(index)));
+        phoenix_cpi::parse_armed_conditional_order(&data, None)
+    }
+
+    /// Index of the armed conditional order on `user`'s trader `index`, on `symbol`'s market.
+    pub fn armed_stop_on(&self, user: &User, index: impl Into<Slot> + Copy, symbol: &str) -> Option<u8> {
+        let data = self
+            .ctx
+            .account_data(&conditional_orders_address(&user.trader(index)));
+        phoenix_cpi::parse_armed_conditional_order(&data, Some(self.asset_id(symbol)))
     }
 
     /// Resting orders of `trader_account` on `symbol` as `(side, price_ticks, base_lots,

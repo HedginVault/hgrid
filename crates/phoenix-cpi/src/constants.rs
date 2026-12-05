@@ -69,12 +69,28 @@ pub mod account_discriminator {
     pub const GLOBAL_TRADER_INDEX: [u8; 8] = [145, 92, 169, 6, 5, 144, 1, 205];
     pub const ACTIVE_TRADER_BUFFER: [u8; 8] = [192, 255, 205, 165, 80, 154, 131, 5];
     pub const ORDERBOOK: [u8; 8] = [65, 1, 40, 241, 166, 14, 86, 188];
+    pub const PERP_ASSET_MAP: [u8; 8] = [142, 54, 115, 223, 124, 239, 108, 38];
 }
 
 /// `OrderbookHeader`: discriminant, status, base lot decimals, padding, sequence number (16), then
 /// `asset_id: u32`.
 pub mod orderbook_layout {
     pub const ASSET_ID: usize = 32;
+}
+
+/// `PerpAssetMap` (phoenix-rise-accounts 0.6.5): a 48-byte header (discriminant, sequence number
+/// (16), `num_assets: u16`, padding, then `{ slots_used: u32, tombstones: u32, capacity: u64 }`),
+/// then 1,584-byte entries `{ symbol: [u8; 16], metadata }`. Entry offsets: the metadata starts at
+/// 16; `StaticMarketParams` sits at metadata + 904 (`market_account` first), `RiskParams` at
+/// metadata + 1016 (`isolated_only` at + 192), the short-map metadata at metadata + 1448
+/// (`is_tombstoned` at + 2).
+pub mod perp_asset_map_layout {
+    pub const HEADER_LEN: usize = 48;
+    pub const SLOTS_USED: usize = 32;
+    pub const ENTRY_LEN: usize = 1_584;
+    pub const MARKET_ACCOUNT: usize = 920;
+    pub const ISOLATED_ONLY: usize = 1_224;
+    pub const IS_TOMBSTONED: usize = 1_466;
 }
 
 /// `sha256("return:phoenix_hawkeye_margin")[..8]`
@@ -130,6 +146,8 @@ pub mod conditional_orders_layout {
     pub const ORDER_LEN: usize = 112;
     pub const GREATER_TRIGGER: usize = 64;
     pub const LESS_TRIGGER: usize = 88;
+    /// `ConditionalOrder::asset_id`, after the sequence number, order id and sizes.
+    pub const ASSET_ID: usize = 56;
     pub const TRIGGER_FLAGS: usize = 17;
     /// Trigger flag bits: active, fires on a rise, buys.
     pub const FLAG_ACTIVE: u8 = 1;

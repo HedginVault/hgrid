@@ -12,7 +12,8 @@ export const SYMBOL = "SOL";
 /// running the relayer handlers from a relayer wallet.
 export const OWNER = new PublicKey("11111111111111111111111111111111");
 
-/// Child subaccount (1..=100) the grid handlers act on; one grid per child.
+/// Child subaccount (1..=100) of the isolated grid the grid handlers act on, one grid per child; or
+/// 0 for the cross grid on SYMBOL (on the cross account, one per market, no margin of its own).
 export const CHILD_INDEX = 1;
 
 // admin
@@ -56,11 +57,12 @@ export const GRID = {
   sizeBase: 0.1,
   startLevel: 5,
   openWorstUsd: 0, // Long: above the market, Short: below; ignored by Neutral
-  marginUsdc: 50,
+  marginUsdc: 50, // isolated only: moved from the cross account into the child
   stopLossUsd: 0, // 0 = none
   takeProfitUsd: 0, // 0 = none
 };
 
+/// grid_add_margin, isolated grids only.
 export const ADD_MARGIN_USDC = 10;
 
 /// grid_set_stops, 0 clears one.

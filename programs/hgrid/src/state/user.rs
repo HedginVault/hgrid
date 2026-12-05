@@ -11,13 +11,13 @@ use crate::{
 pub struct UserAccount {
     /// Wallet that owns the account, the only signer that moves its funds or runs its grids.
     pub owner: Pubkey,
-    /// The user's Phoenix cross trader (subaccount 0), where deposits land.
+    /// The user's Phoenix cross trader (subaccount 0), where deposits land and cross grids trade.
     pub cross_trader: Pubkey,
     /// Bit `i`: child `i` is registered on Phoenix.
     pub children_registered: u128,
     /// Bit `i`: child `i` has a live Grid.
     pub children_in_use: u128,
-    /// Number of live Grids, which must reach zero before `user_close`.
+    /// Number of live Grids, isolated and cross, which must reach zero before `user_close`.
     pub open_grids: u16,
     /// PDA bump of `["user", owner]`.
     pub bump: u8,
@@ -69,11 +69,14 @@ impl UserAccount {
         Ok(())
     }
 
-    /// Marks child `child_index` registered and in use by a new grid.
-    pub fn open_grid(&mut self, child_index: u8) -> Result<()> {
-        let bit = Self::child_bit(child_index);
-        self.children_registered |= bit;
-        self.children_in_use |= bit;
+    /// Counts a new grid and marks its child, if any (`None` for a cross grid), registered and in
+    /// use.
+    pub fn open_grid(&mut self, child: Option<u8>) -> Result<()> {
+        if let Some(child_index) = child {
+            let bit = Self::child_bit(child_index);
+            self.children_registered |= bit;
+            self.children_in_use |= bit;
+        }
         self.open_grids = self
             .open_grids
             .checked_add(1)
@@ -82,9 +85,12 @@ impl UserAccount {
         Ok(())
     }
 
-    /// Frees child `child_index` for the next grid; it stays registered.
-    pub fn close_grid(&mut self, child_index: u8) {
-        self.children_in_use &= !Self::child_bit(child_index);
+    /// Uncounts a closed grid and frees its child, if any, for the next grid; the child stays
+    /// registered.
+    pub fn close_grid(&mut self, child: Option<u8>) {
+        if let Some(child_index) = child {
+            self.children_in_use &= !Self::child_bit(child_index);
+        }
         self.open_grids = self.open_grids.saturating_sub(1);
     }
 }

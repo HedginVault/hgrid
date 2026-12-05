@@ -28,9 +28,9 @@ pub struct GridPlaceOrders<'info> {
     pub user_account: Account<'info, UserAccount>,
     #[account(has_one = user_account @ HgridError::InvalidPhoenixAccount)]
     pub grid: Account<'info, Grid>,
-    /// CHECK: the grid's child trader
-    #[account(mut, address = grid.child_trader @ HgridError::InvalidPhoenixAccount)]
-    pub child_trader: UncheckedAccount<'info>,
+    /// CHECK: the grid's trader (its child, or the cross trader)
+    #[account(mut, address = grid.trader @ HgridError::InvalidPhoenixAccount)]
+    pub trader: UncheckedAccount<'info>,
     pub phoenix: PhoenixAccounts<'info>,
     pub market: MarketAccounts<'info>,
     pub flight: FlightAccountsGroup<'info>,
@@ -43,7 +43,7 @@ impl<'info> GridPlaceOrders<'info> {
             config,
             user_account,
             grid,
-            child_trader,
+            trader,
             phoenix,
             market,
             flight,
@@ -63,8 +63,8 @@ impl<'info> GridPlaceOrders<'info> {
         let flight_accounts = flight.checked(config)?;
 
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(user_account.owner, user_account.bump)];
-        let child = child_trader.to_account_info();
-        let cpi = phoenix.cpi(&user_account.to_account_info(), &child, tail);
+        let trader = trader.to_account_info();
+        let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
 
         for order in &orders {
             let price = grid_math::level_price(
@@ -90,7 +90,7 @@ impl<'info> GridPlaceOrders<'info> {
                 signer_seeds,
             )?;
 
-            let position = trader_position(&child, grid.asset_id)?;
+            let position = trader_position(&trader, grid.asset_id)?;
 
             validate!(
                 grid_math::band_allows(

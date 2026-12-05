@@ -246,7 +246,10 @@ fn arm_stops_without_prices_rejected() {
 #[test]
 fn liquidated_child_reused_clean() {
     let (mut h, user) = grid_with(GridMode::Long, |h, args| {
-        args.margin_amount = 400 * USDC;
+        args.margin = hgrid::GridMarginArgs::Isolated {
+            child_index: 1,
+            amount: 400 * USDC,
+        };
         args.stop_loss_ticks = h.price_ticks(SOL, 140.0);
     });
     h.past_cooldown();
@@ -278,7 +281,7 @@ fn armed_side(h: &HgridHarness, user: &User) -> Option<PhoenixSide> {
     let data = h
         .ctx
         .account_data(&phoenix_cpi::conditional_orders_address(&user.child(1)));
-    phoenix_cpi::parse_armed_conditional_order_side(&data).map(|(_, side)| side)
+    phoenix_cpi::parse_armed_conditional_order_side(&data, h.asset_id(SOL)).map(|(_, side)| side)
 }
 
 /// Review M1: a Neutral grid armed while long, then flipped short, gets its stop re-armed on the

@@ -148,10 +148,15 @@ export async function getPhoenixTrader(connection: Connection, address: PublicKe
 }
 
 /// Slot of the first armed conditional order (slot 0 is reserved), as phoenix-cpi parses it.
-export function parseArmedConditionalOrder(data: Buffer): { index: number; side: "bid" | "ask" } | null {
+export function parseArmedConditionalOrder(
+  data: Buffer,
+  assetId?: number
+): { index: number; side: "bid" | "ask" } | null {
   const slots = Math.floor((data.length - 96) / 112);
   for (let index = 1; index < Math.min(slots, 255); index++) {
     const order = 96 + index * 112;
+    // a cross account's stops cover several markets; the order's asset id is a u32 at 56
+    if (assetId !== undefined && data.readUInt32LE(order + 56) !== assetId) continue;
     for (const trigger of [64, 88]) {
       const flags = data[order + trigger + 17];
       if (flags & 1) return { index, side: flags & (1 << 2) ? "bid" : "ask" };

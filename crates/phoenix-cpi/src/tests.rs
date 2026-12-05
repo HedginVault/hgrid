@@ -746,20 +746,90 @@ fn armed_conditional_order_scans_from_slot_one() {
     use conditional_orders_layout::*;
 
     let mut data = vec![0u8; HEADER_LEN + 3 * ORDER_LEN];
-    assert_eq!(parse_armed_conditional_order(&data), None);
+    assert_eq!(parse_armed_conditional_order(&data, None), None);
 
     // slot 0 is reserved and ignored
     data[HEADER_LEN + LESS_TRIGGER + TRIGGER_FLAGS] = 1;
-    assert_eq!(parse_armed_conditional_order(&data), None);
+    assert_eq!(parse_armed_conditional_order(&data, None), None);
 
     // an inactive trigger (flags without bit 0) doesn't count
     data[HEADER_LEN + 2 * ORDER_LEN + GREATER_TRIGGER + TRIGGER_FLAGS] = 0b110;
-    assert_eq!(parse_armed_conditional_order(&data), None);
+    assert_eq!(parse_armed_conditional_order(&data, None), None);
 
     data[HEADER_LEN + 2 * ORDER_LEN + LESS_TRIGGER + TRIGGER_FLAGS] = 1;
-    assert_eq!(parse_armed_conditional_order(&data), Some(2));
+    assert_eq!(parse_armed_conditional_order(&data, None), Some(2));
     data[HEADER_LEN + ORDER_LEN + GREATER_TRIGGER + TRIGGER_FLAGS] = 0b11;
-    assert_eq!(parse_armed_conditional_order(&data), Some(1));
+    assert_eq!(parse_armed_conditional_order(&data, None), Some(1));
+}
+
+#[test]
+fn armed_conditional_order_filters_by_market() {
+    use conditional_orders_layout::*;
+
+    // a cross trader's stops: slot 1 on asset 3, slot 2 on asset 7
+    let mut data = vec![0u8; HEADER_LEN + 3 * ORDER_LEN];
+    for (slot, asset_id) in [(1usize, 3u32), (2, 7)] {
+        let order = HEADER_LEN + slot * ORDER_LEN;
+        data[order + ASSET_ID..order + ASSET_ID + 4].copy_from_slice(&asset_id.to_le_bytes());
+        data[order + LESS_TRIGGER + TRIGGER_FLAGS] = FLAG_ACTIVE | FLAG_BID;
+    }
+
+    assert_eq!(parse_armed_conditional_order(&data, None), Some(1));
+    assert_eq!(parse_armed_conditional_order(&data, Some(3)), Some(1));
+    assert_eq!(parse_armed_conditional_order(&data, Some(7)), Some(2));
+    assert_eq!(parse_armed_conditional_order(&data, Some(5)), None);
+    assert_eq!(
+        parse_armed_conditional_order_side(&data, 7),
+        Some((2, PhoenixSide::Bid))
+    );
+    assert_eq!(parse_armed_conditional_order_side(&data, 5), None);
+}
+
+#[test]
+fn market_is_isolated_only_finds_the_orderbook_entry() {
+    use perp_asset_map_layout::*;
+
+    assert_eq!(
+        account_discriminator::PERP_ASSET_MAP,
+        sighash("account:perp_asset_map")
+    );
+    let (sol, gold, gone) = (
+        Pubkey::new_unique(),
+        Pubkey::new_unique(),
+        Pubkey::new_unique(),
+    );
+    let mut data = vec![0u8; HEADER_LEN + 3 * ENTRY_LEN];
+    data[..8].copy_from_slice(&account_discriminator::PERP_ASSET_MAP);
+    data[SLOTS_USED..SLOTS_USED + 4].copy_from_slice(&3u32.to_le_bytes());
+    for (slot, market, isolated_only, tombstoned) in
+        [(0, sol, 0u8, 0u8), (1, gold, 1, 0), (2, gone, 0, 1)]
+    {
+        let entry = HEADER_LEN + slot * ENTRY_LEN;
+        data[entry + MARKET_ACCOUNT..entry + MARKET_ACCOUNT + 32].copy_from_slice(market.as_ref());
+        data[entry + ISOLATED_ONLY] = isolated_only;
+        data[entry + IS_TOMBSTONED] = tombstoned;
+    }
+
+    assert!(!parse_market_is_isolated_only(&data, &sol).unwrap());
+    assert!(parse_market_is_isolated_only(&data, &gold).unwrap());
+    // tombstoned and unknown markets aren't found
+    for missing in [gone, Pubkey::new_unique()] {
+        assert_err(
+            parse_market_is_isolated_only(&data, &missing),
+            PhoenixCpiError::InvalidPhoenixAccount,
+        );
+    }
+    // only `slots_used` entries are scanned, and they must fit the account
+    data[SLOTS_USED..SLOTS_USED + 4].copy_from_slice(&1u32.to_le_bytes());
+    assert_err(
+        parse_market_is_isolated_only(&data, &gold),
+        PhoenixCpiError::InvalidPhoenixAccount,
+    );
+    data[SLOTS_USED..SLOTS_USED + 4].copy_from_slice(&4u32.to_le_bytes());
+    assert_err(
+        parse_market_is_isolated_only(&data, &sol),
+        PhoenixCpiError::InvalidPhoenixAccount,
+    );
 }
 
 #[test]
@@ -801,10 +871,16 @@ fn armed_conditional_order_side_reads_the_bid_bit() {
     use conditional_orders_layout::*;
 
     let mut data = vec![0u8; HEADER_LEN + 2 * ORDER_LEN];
-    assert_eq!(parse_armed_conditional_order_side(&data), None);
+    assert_eq!(parse_armed_conditional_order_side(&data, 0), None);
     let less = HEADER_LEN + ORDER_LEN + LESS_TRIGGER + TRIGGER_FLAGS;
     data[less] = FLAG_ACTIVE;
-    assert_eq!(parse_armed_conditional_order_side(&data), Some((1, PhoenixSide::Ask)));
+    assert_eq!(
+        parse_armed_conditional_order_side(&data, 0),
+        Some((1, PhoenixSide::Ask))
+    );
     data[less] = FLAG_ACTIVE | FLAG_BID;
-    assert_eq!(parse_armed_conditional_order_side(&data), Some((1, PhoenixSide::Bid)));
+    assert_eq!(
+        parse_armed_conditional_order_side(&data, 0),
+        Some((1, PhoenixSide::Bid))
+    );
 }

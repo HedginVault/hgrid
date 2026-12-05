@@ -11,13 +11,16 @@ pub const MAX_RELAYERS: usize = 4;
 /// fails every order.
 pub const MAX_FEE_BPS: u16 = 10;
 
-/// Phoenix's minimum; the cross account holds no positions in hgrid's use.
+/// Phoenix's minimum, and the most markets a user's cross grids can trade at once.
 pub const CROSS_MAX_POSITIONS: u32 = 32;
 pub const CHILD_MAX_POSITIONS: u32 = 1;
 pub const MIN_CHILD_INDEX: u8 = 1;
 pub const MAX_CHILD_INDEX: u8 = 100;
 /// Slot 0 is reserved, so capacity 2 holds the one stop (capacity 1 grows on first use, S9).
 pub const CONDITIONAL_ORDERS_CAPACITY: u8 = 2;
+/// The cross trader's conditional-orders account holds one stop per cross grid's market: capacity
+/// 8 holds 7 (992 bytes). Past that Phoenix grows it, at the placing signer's expense (S9).
+pub const CROSS_CONDITIONAL_ORDERS_CAPACITY: u8 = 8;
 
 /// About 85k CU per order through Flight (S8): 12 fit in 1.4M CU with room for hgrid's checks.
 pub const MAX_ORDERS_PER_CALL: usize = 12;

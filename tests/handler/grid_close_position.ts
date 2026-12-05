@@ -15,8 +15,8 @@ describe("hgrid", () => {
     const grid = requireGrid();
     if (!CLOSE_POSITION.worstUsd) throw new Error("Set CLOSE_POSITION.worstUsd in params.ts");
 
-    const child = await getPhoenixTrader(connection, user.child);
-    const position = child?.positions.find((p) => p.assetId === grid.assetId)?.baseLots ?? 0n;
+    const trader = await getPhoenixTrader(connection, user.trader);
+    const position = trader?.positions.find((p) => p.assetId === grid.assetId)?.baseLots ?? 0n;
     const lots = CLOSE_POSITION.sizeBase ? BigInt(baseToLots(market, CLOSE_POSITION.sizeBase)) : position < 0n ? -position : position;
     log("Position (lots)", position);
     log("Closing (lots)", lots);

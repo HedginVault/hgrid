@@ -14,7 +14,8 @@ pub struct GridSetStopsArgs {
     pub take_profit_ticks: u64,
 }
 
-/// Stores new stop prices on a running grid; re-places the stop only if the child holds a position.
+/// Stores new stop prices on a running grid; re-places the stop only if the trader holds a
+/// position on the grid's market.
 #[derive(Accounts)]
 pub struct GridSetStops<'info> {
     /// Pays the conditional-orders account's growth, if any.
@@ -24,10 +25,10 @@ pub struct GridSetStops<'info> {
     pub user_account: Account<'info, UserAccount>,
     #[account(mut, has_one = user_account @ HgridError::Unauthorized)]
     pub grid: Account<'info, Grid>,
-    /// CHECK: the grid's child trader
-    #[account(mut, address = grid.child_trader @ HgridError::InvalidPhoenixAccount)]
-    pub child_trader: UncheckedAccount<'info>,
-    /// CHECK: the child's conditional-orders account
+    /// CHECK: the grid's trader (its child, or the cross trader)
+    #[account(mut, address = grid.trader @ HgridError::InvalidPhoenixAccount)]
+    pub trader: UncheckedAccount<'info>,
+    /// CHECK: the trader's conditional-orders account
     #[account(mut, address = grid.conditional_orders @ HgridError::InvalidPhoenixAccount)]
     pub conditional_orders: UncheckedAccount<'info>,
     pub phoenix: PhoenixAccounts<'info>,
@@ -41,7 +42,7 @@ impl<'info> GridSetStops<'info> {
             owner,
             user_account,
             grid,
-            child_trader,
+            trader,
             conditional_orders,
             phoenix,
             market,
@@ -57,13 +58,19 @@ impl<'info> GridSetStops<'info> {
         let phoenix_market = market.checked_for(&global, grid)?;
 
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(user_account.owner, user_account.bump)];
-        let child = child_trader.to_account_info();
+        let trader = trader.to_account_info();
         let conditional = conditional_orders.to_account_info();
-        let cpi = phoenix.cpi(&user_account.to_account_info(), &child, tail);
+        let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
 
-        cancel_stop(&cpi, &market.orderbook, &conditional, signer_seeds)?;
+        cancel_stop(
+            &cpi,
+            &market.orderbook,
+            &conditional,
+            grid.asset_id,
+            signer_seeds,
+        )?;
 
-        let position = trader_position_entry(&child, grid.asset_id)?.base_lots;
+        let position = trader_position_entry(&trader, grid.asset_id)?.base_lots;
         let armed = place_stop(
             &cpi,
             &phoenix_market,

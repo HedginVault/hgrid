@@ -128,14 +128,16 @@ pub fn place_stop<'info>(
     Ok(true)
 }
 
-/// Cancels the armed stop, if any. Returns whether one was cancelled.
+/// Cancels the stop armed on `asset_id`, if any (a cross trader's account holds other markets'
+/// stops too). Returns whether one was cancelled.
 pub fn cancel_stop<'info>(
     cpi: &PhoenixCpi<'_, 'info>,
     orderbook: &AccountInfo<'info>,
     conditional_orders: &AccountInfo<'info>,
+    asset_id: u32,
     signer_seeds: &[&[&[u8]]],
 ) -> Result<bool> {
-    let Some(index) = armed_conditional_order(conditional_orders)? else {
+    let Some(index) = armed_conditional_order(conditional_orders, Some(asset_id))? else {
         return Ok(false);
     };
 

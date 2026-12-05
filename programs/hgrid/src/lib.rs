@@ -1,6 +1,6 @@
-//! hgrid: grid trading on Phoenix through isolated child accounts. A listed relayer places a
-//! grid's orders, at the grid's prices and size only; the owner alone moves funds and can always
-//! exit. See docs/accounts.md and docs/lifecycle.md.
+//! hgrid: grid trading on Phoenix, each grid on its own isolated child account or on the user's
+//! cross account (one cross grid per market). A listed relayer places a grid's orders, at the
+//! grid's prices and size only; the owner alone moves funds and can always exit. See docs/accounts.md and docs/lifecycle.md.
 pub mod constants;
 pub mod error;
 pub mod events;

@@ -18,16 +18,3 @@ macro_rules! user_seeds {
         &[$crate::utils::seeds::USER, $owner.as_ref(), &[$bump]]
     };
 }
-
-/// Seeds of a Grid PDA.
-#[macro_export]
-macro_rules! grid_seeds {
-    ($user_account: expr, $child_index: expr, $bump: expr) => {
-        &[
-            $crate::utils::seeds::GRID,
-            $user_account.as_ref(),
-            &[$child_index],
-            &[$bump],
-        ]
-    };
-}

@@ -75,7 +75,8 @@ describe("hgrid", () => {
     const symbols = await marketSymbols();
     const markets = new Map<string, PhoenixMarket>();
     const grids = await program.account.grid.all([{ memcmp: { offset: 8, bytes: address.toBase58() } }]);
-    grids.sort((a, b) => a.account.childIndex - b.account.childIndex);
+    // cross grids (child index 0) first, by market
+    grids.sort((a, b) => a.account.childIndex - b.account.childIndex || a.account.assetId - b.account.assetId);
     if (!grids.length) log("Grids", "none");
 
     for (const { publicKey, account: grid } of grids) {
@@ -90,9 +91,13 @@ describe("hgrid", () => {
       const base = (lots: { toString(): string }) =>
         market ? lotsToBase(market, BigInt(lots.toString())) : lots.toString();
 
-      log(`Grid ${grid.childIndex}`, {
+      const isCross = "cross" in grid.marginMode;
+      const label = isCross ? `cross ${symbol ?? grid.assetId}` : `${grid.childIndex}`;
+
+      log(`Grid ${label}`, {
         address: publicKey,
         symbol,
+        marginMode: variant(grid.marginMode),
         mode: variant(grid.mode),
         status: variant(grid.status),
         haltReason: variant(grid.haltReason),
@@ -110,19 +115,19 @@ describe("hgrid", () => {
         takeProfitUsd: usd(grid.takeProfitTicks),
       });
 
-      const child = await getPhoenixTrader(connection, grid.childTrader);
-      const position = child?.positions.find((entry) => entry.assetId === grid.assetId);
-      const conditional = await connection.getAccountInfo(getConditionalOrdersPda(grid.childTrader));
+      const trader = await getPhoenixTrader(connection, grid.trader);
+      const position = trader?.positions.find((entry) => entry.assetId === grid.assetId);
+      const conditional = await connection.getAccountInfo(getConditionalOrdersPda(grid.trader));
       log(
-        `Child ${grid.childIndex}`,
-        child && {
-          address: grid.childTrader,
-          collateralUsdc: quoteLotsToUsd(child.quoteLotCollateral),
+        isCross ? `Cross trader (${symbol ?? grid.assetId})` : `Child ${grid.childIndex}`,
+        trader && {
+          address: grid.trader,
+          collateralUsdc: quoteLotsToUsd(trader.quoteLotCollateral),
           position: position ? base(position.baseLots) : 0,
           entryNotionalUsdc: position ? quoteLotsToUsd(-position.virtualQuoteLots) : 0,
-          flags: child.flags,
-          hot: child.isHot,
-          armedStop: conditional ? parseArmedConditionalOrder(conditional.data) : null,
+          flags: trader.flags,
+          hot: trader.isHot,
+          armedStop: conditional ? parseArmedConditionalOrder(conditional.data, grid.assetId) : null,
         }
       );
 
@@ -131,7 +136,7 @@ describe("hgrid", () => {
         .filter((event: any) => !symbol || event.symbol === symbol)
         .flatMap((event: any) => event.orders ?? []);
       log(
-        `Resting orders ${grid.childIndex} (indexer)`,
+        `Resting orders ${label} (indexer)`,
         rows.map((row: any) => `${row.side} ${row.sizeRemainingLots} lots @ $${row.priceUsd}`)
       );
     }

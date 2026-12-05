@@ -295,42 +295,49 @@ pub fn parse_trader_position_entry(data: &[u8], asset_id: u32) -> Result<Positio
         .unwrap_or_default())
 }
 
-/// Index of the first conditional order with an armed trigger, if any. The account is a 96-byte
-/// header followed by 112-byte orders; slot 0 is reserved. Each order carries two 24-byte trigger
-/// orders (at 64 and 88) whose flag byte (at +17) has bit 0 set while armed.
-pub fn armed_conditional_order(conditional_orders: &AccountInfo) -> Result<Option<u8>> {
+/// Index of the first conditional order with an armed trigger, on `asset_id` when given or on any
+/// market when `None`. The account is a 96-byte header followed by 112-byte orders; slot 0 is
+/// reserved. Each order carries its asset id (u32 at 56) and two 24-byte trigger orders (at 64 and
+/// 88) whose flag byte (at +17) has bit 0 set while armed. A cross trader's account holds the stops
+/// of every market it trades, so its callers pass the market.
+pub fn armed_conditional_order(
+    conditional_orders: &AccountInfo,
+    asset_id: Option<u32>,
+) -> Result<Option<u8>> {
     validate_owner(conditional_orders)?;
     let data = conditional_orders.try_borrow_data()?;
-    Ok(parse_armed_conditional_order(&data))
+    Ok(parse_armed_conditional_order(&data, asset_id))
 }
 
-pub fn parse_armed_conditional_order(data: &[u8]) -> Option<u8> {
+pub fn parse_armed_conditional_order(data: &[u8], asset_id: Option<u32>) -> Option<u8> {
     use conditional_orders_layout::*;
 
     let slots = data.len().saturating_sub(HEADER_LEN) / ORDER_LEN;
     (1..slots.min(u8::MAX as usize)).find_map(|index| {
         let order = HEADER_LEN + index * ORDER_LEN;
+        let on_market = asset_id.is_none_or(|id| read_u32(data, order + ASSET_ID) == id);
         let armed = [GREATER_TRIGGER, LESS_TRIGGER]
             .iter()
             .any(|trigger| data[order + trigger + TRIGGER_FLAGS] & 1 != 0);
-        armed.then_some(index as u8)
+        (on_market && armed).then_some(index as u8)
     })
 }
 
-/// The first armed conditional order as `(index, trade side)`; the side is that of its first
-/// active trigger (a `Percent(100)` stop's triggers share one side).
+/// The first armed conditional order on `asset_id` as `(index, trade side)`; the side is that of
+/// its first active trigger (a `Percent(100)` stop's triggers share one side).
 pub fn armed_conditional_order_side(
     conditional_orders: &AccountInfo,
+    asset_id: u32,
 ) -> Result<Option<(u8, PhoenixSide)>> {
     validate_owner(conditional_orders)?;
     let data = conditional_orders.try_borrow_data()?;
-    Ok(parse_armed_conditional_order_side(&data))
+    Ok(parse_armed_conditional_order_side(&data, asset_id))
 }
 
-pub fn parse_armed_conditional_order_side(data: &[u8]) -> Option<(u8, PhoenixSide)> {
+pub fn parse_armed_conditional_order_side(data: &[u8], asset_id: u32) -> Option<(u8, PhoenixSide)> {
     use conditional_orders_layout::*;
 
-    let index = parse_armed_conditional_order(data)?;
+    let index = parse_armed_conditional_order(data, Some(asset_id))?;
     let order = HEADER_LEN + index as usize * ORDER_LEN;
     [GREATER_TRIGGER, LESS_TRIGGER].iter().find_map(|trigger| {
         let flags = data[order + trigger + TRIGGER_FLAGS];
@@ -343,6 +350,36 @@ pub fn parse_armed_conditional_order_side(data: &[u8]) -> Option<(u8, PhoenixSid
             (index, side)
         })
     })
+}
+
+/// Whether Phoenix marks the market of `orderbook` isolated-only (no cross-margin positions).
+pub fn market_is_isolated_only(perp_asset_map: &AccountInfo, orderbook: &Pubkey) -> Result<bool> {
+    validate_owner(perp_asset_map)?;
+    let data = perp_asset_map.try_borrow_data()?;
+    parse_market_is_isolated_only(&data, orderbook)
+}
+
+/// Scans the perp asset map's used, non-tombstoned slots for the entry whose market account is
+/// `orderbook` and reads its `RiskParams::isolated_only` (phoenix-rise-accounts 0.6.5 layout).
+pub fn parse_market_is_isolated_only(data: &[u8], orderbook: &Pubkey) -> Result<bool> {
+    use perp_asset_map_layout::*;
+
+    validate_account_data(data, account_discriminator::PERP_ASSET_MAP, HEADER_LEN)?;
+    let slots = read_u32(data, SLOTS_USED) as usize;
+    validate!(
+        data.len() >= HEADER_LEN + slots.saturating_mul(ENTRY_LEN),
+        PhoenixCpiError::InvalidPhoenixAccount
+    )?;
+
+    let entry = (0..slots)
+        .map(|i| HEADER_LEN + i * ENTRY_LEN)
+        .find(|entry| {
+            data[entry + IS_TOMBSTONED] == 0
+                && read_pubkey(data, entry + MARKET_ACCOUNT) == *orderbook
+        })
+        .ok_or(PhoenixCpiError::InvalidPhoenixAccount)?;
+
+    Ok(data[entry + ISOLATED_ONLY] != 0)
 }
 
 /// Phoenix asset id of the market whose orderbook this is.

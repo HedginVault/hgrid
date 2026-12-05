@@ -6,8 +6,10 @@ use crate::{
     validate, Grid, UserAccount,
 };
 
-/// Cancels, sweeps the child back to the cross trader and frees it. The sweep is silently
-/// skipped while the child has orders or a position (S3), so the child must end with nothing.
+/// Cancels the grid's orders and requires its market flat. Isolated: sweeps the child back to the
+/// cross trader and frees it; the sweep is silently skipped while the child has orders or a
+/// position (S3), so the child must end with nothing. Cross: nothing to sweep, the collateral is
+/// already on the cross trader.
 #[derive(Accounts)]
 pub struct GridClose<'info> {
     #[account(mut)]
@@ -19,9 +21,9 @@ pub struct GridClose<'info> {
     /// CHECK: the cross trader
     #[account(mut, address = user_account.cross_trader @ HgridError::InvalidPhoenixAccount)]
     pub cross_trader: UncheckedAccount<'info>,
-    /// CHECK: the grid's child trader
-    #[account(mut, address = grid.child_trader @ HgridError::InvalidPhoenixAccount)]
-    pub child_trader: UncheckedAccount<'info>,
+    /// CHECK: the grid's trader (its child, or the cross trader)
+    #[account(mut, address = grid.trader @ HgridError::InvalidPhoenixAccount)]
+    pub trader: UncheckedAccount<'info>,
     pub phoenix: PhoenixAccounts<'info>,
     pub market: MarketAccounts<'info>,
 }
@@ -33,7 +35,7 @@ impl<'info> GridClose<'info> {
             user_account,
             grid,
             cross_trader,
-            child_trader,
+            trader,
             phoenix,
             market,
         } = ctx.accounts;
@@ -48,30 +50,35 @@ impl<'info> GridClose<'info> {
         let owner_key = user_account.owner;
         let user_bump = user_account.bump;
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(owner_key, user_bump)];
-        let child = child_trader.to_account_info();
-        let cpi = phoenix.cpi(&user_account.to_account_info(), &child, tail);
+        let trader = trader.to_account_info();
+        let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
 
-        // cancel_all also settles pending maker fills into the position (S7)
+        // cancel_all also settles pending maker fills into the position (S7); on a cross trader it
+        // only touches this market's orders, which are this grid's (one cross grid per market)
         cpi.cancel_orders(&phoenix_market, &PhoenixCancelMode::All, signer_seeds)?;
 
         validate!(
-            trader_position_entry(&child, grid.asset_id)?.base_lots == 0,
+            trader_position_entry(&trader, grid.asset_id)?.base_lots == 0,
             HgridError::PositionNotFlat
         )?;
 
-        let swept = Trader::load(&child)?.quote_lot_collateral.max(0) as u64;
-        cpi.transfer_collateral_child_to_parent(
-            cross_trader,
-            &market.perp_asset_map,
-            signer_seeds,
-        )?;
+        let mut swept = 0;
 
-        validate!(
-            Trader::load(&child)?.quote_lot_collateral == 0,
-            HgridError::ChildNotEmpty
-        )?;
+        if grid.child().is_some() {
+            swept = Trader::load(&trader)?.quote_lot_collateral.max(0) as u64;
+            cpi.transfer_collateral_child_to_parent(
+                cross_trader,
+                &market.perp_asset_map,
+                signer_seeds,
+            )?;
 
-        user_account.close_grid(grid.child_index);
+            validate!(
+                Trader::load(&trader)?.quote_lot_collateral == 0,
+                HgridError::ChildNotEmpty
+            )?;
+        }
+
+        user_account.close_grid(grid.child());
 
         emit!(GridClosed {
             grid: grid.key(),

@@ -10,8 +10,8 @@
 
 ---
 
-Anchor program for grid trading on Phoenix Perpetuals through isolated child accounts. A listed
-relayer places a grid's orders (the grid's prices and size only); the owner alone moves funds and
+Anchor program for grid trading on Phoenix Perpetuals, each grid on an isolated child account or on
+the user's cross account (one cross grid per market). A listed relayer places a grid's orders (the grid's prices and size only); the owner alone moves funds and
 can always exit; the protocol fee is a Phoenix Flight builder fee.
 
 - Design: [docs/superpowers/specs/2026-12-03-hgrid-program-design.md](docs/superpowers/specs/2026-12-03-hgrid-program-design.md)
@@ -52,7 +52,8 @@ prints the logs and compute units. It only sends when `SEND=true`.
 1. `yarn install`, and `anchor build` so `target/idl` and `target/types` are current.
 2. Set the wallet under `[provider]` in `Anchor.toml` and pick the cluster per run with
    `--provider.cluster <url>` (Anchor.toml stays on `localnet`).
-3. Fill in `tests/handler/params.ts`: market `SYMBOL`, `CHILD_INDEX`, `FLIGHT_BUILDER_AUTHORITY`
+3. Fill in `tests/handler/params.ts`: market `SYMBOL`, `CHILD_INDEX` (1..=100 for an isolated grid,
+   0 for the cross grid on `SYMBOL`), `FLIGHT_BUILDER_AUTHORITY`
    (required by config-initialize), grid prices in USD and sizes in base units (converted to ticks
    and lots with the market's Phoenix parameters), amounts in USDC. `PLACE_ORDERS` is a list of
    `{ level, side }`; empty places bids below the start level and asks above it (12 at most).

@@ -33,9 +33,9 @@ pub struct GridClosePosition<'info> {
     pub user_account: Account<'info, UserAccount>,
     #[account(has_one = user_account @ HgridError::Unauthorized)]
     pub grid: Account<'info, Grid>,
-    /// CHECK: the grid's child trader
-    #[account(mut, address = grid.child_trader @ HgridError::InvalidPhoenixAccount)]
-    pub child_trader: UncheckedAccount<'info>,
+    /// CHECK: the grid's trader (its child, or the cross trader)
+    #[account(mut, address = grid.trader @ HgridError::InvalidPhoenixAccount)]
+    pub trader: UncheckedAccount<'info>,
     pub phoenix: PhoenixAccounts<'info>,
     pub market: MarketAccounts<'info>,
     /// CHECK: Flight program
@@ -63,7 +63,7 @@ impl<'info> GridClosePosition<'info> {
             config,
             user_account,
             grid,
-            child_trader,
+            trader,
             phoenix,
             market,
             flight_program,
@@ -113,9 +113,9 @@ impl<'info> GridClosePosition<'info> {
         };
 
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(user_account.owner, user_account.bump)];
-        let child = child_trader.to_account_info();
+        let trader = trader.to_account_info();
 
-        let before = trader_position_entry(&child, grid.asset_id)?;
+        let before = trader_position_entry(&trader, grid.asset_id)?;
 
         validate!(before.base_lots != 0, HgridError::NoPosition)?;
 
@@ -125,7 +125,7 @@ impl<'info> GridClosePosition<'info> {
             PhoenixSide::Bid
         };
         let packet = OrderPacket::ioc(side, args.worst_price_ticks, args.lots, 0, true);
-        let cpi = phoenix.cpi(&user_account.to_account_info(), &child, tail);
+        let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
 
         match &flight {
             Some((flight_accounts, hawkeye)) => flight_order(
@@ -142,7 +142,7 @@ impl<'info> GridClosePosition<'info> {
             }
         }
 
-        let after = trader_position_entry(&child, grid.asset_id)?;
+        let after = trader_position_entry(&trader, grid.asset_id)?;
 
         emit!(PositionClosed {
             grid: grid.key(),

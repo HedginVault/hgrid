@@ -6,7 +6,7 @@ use crate::{
     validate, Grid, ProtocolConfig, UserAccount,
 };
 
-/// Places the grid's stored stop prices once the child holds a position. A stop already armed
+/// Places the grid's stored stop prices once its trader holds a position on the grid's market. A stop already armed
 /// on the closing side is left alone (`StopArmed`); one on the wrong side, after a Neutral grid's
 /// position flipped sign, is cancelled and re-placed. The relayer pays the (refundable) growth of
 /// the conditional-orders account, if any; it can't choose a price.
@@ -19,10 +19,10 @@ pub struct GridArmStops<'info> {
     pub user_account: Account<'info, UserAccount>,
     #[account(has_one = user_account @ HgridError::InvalidPhoenixAccount)]
     pub grid: Account<'info, Grid>,
-    /// CHECK: the grid's child trader
-    #[account(mut, address = grid.child_trader @ HgridError::InvalidPhoenixAccount)]
-    pub child_trader: UncheckedAccount<'info>,
-    /// CHECK: the child's conditional-orders account
+    /// CHECK: the grid's trader (its child, or the cross trader)
+    #[account(mut, address = grid.trader @ HgridError::InvalidPhoenixAccount)]
+    pub trader: UncheckedAccount<'info>,
+    /// CHECK: the trader's conditional-orders account
     #[account(mut, address = grid.conditional_orders @ HgridError::InvalidPhoenixAccount)]
     pub conditional_orders: UncheckedAccount<'info>,
     pub phoenix: PhoenixAccounts<'info>,
@@ -37,7 +37,7 @@ impl<'info> GridArmStops<'info> {
             config,
             user_account,
             grid,
-            child_trader,
+            trader,
             conditional_orders,
             phoenix,
             market,
@@ -50,8 +50,8 @@ impl<'info> GridArmStops<'info> {
         grid.validate_has_stops()?;
 
         let conditional = conditional_orders.to_account_info();
-        let child = child_trader.to_account_info();
-        let position = trader_position(&child, grid.asset_id)?;
+        let trader = trader.to_account_info();
+        let position = trader_position(&trader, grid.asset_id)?;
 
         validate!(position != 0, HgridError::NoPosition)?;
 
@@ -60,7 +60,7 @@ impl<'info> GridArmStops<'info> {
         } else {
             PhoenixSide::Bid
         };
-        let armed = armed_conditional_order_side(&conditional)?;
+        let armed = armed_conditional_order_side(&conditional, grid.asset_id)?;
 
         validate!(
             !matches!(armed, Some((_, side)) if side == closing_side),
@@ -71,10 +71,16 @@ impl<'info> GridArmStops<'info> {
         let phoenix_market = market.checked_for(&global, grid)?;
 
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(user_account.owner, user_account.bump)];
-        let cpi = phoenix.cpi(&user_account.to_account_info(), &child, tail);
+        let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
 
         if armed.is_some() {
-            cancel_stop(&cpi, &market.orderbook, &conditional, signer_seeds)?;
+            cancel_stop(
+                &cpi,
+                &market.orderbook,
+                &conditional,
+                grid.asset_id,
+                signer_seeds,
+            )?;
         }
 
         place_stop(

@@ -5,7 +5,8 @@ use crate::{
     validate, Grid, UserAccount,
 };
 
-/// Moves more collateral from the cross trader into the grid's child. Allowed in any status.
+/// Moves more collateral from the cross trader into the grid's child. Allowed in any status, on
+/// isolated grids only: a cross grid already trades on the whole cross balance.
 #[derive(Accounts)]
 pub struct GridAddMargin<'info> {
     pub owner: Signer<'info>,
@@ -16,9 +17,9 @@ pub struct GridAddMargin<'info> {
     /// CHECK: the cross trader
     #[account(mut, address = user_account.cross_trader @ HgridError::InvalidPhoenixAccount)]
     pub cross_trader: UncheckedAccount<'info>,
-    /// CHECK: the grid's child trader
-    #[account(mut, address = grid.child_trader @ HgridError::InvalidPhoenixAccount)]
-    pub child_trader: UncheckedAccount<'info>,
+    /// CHECK: the grid's trader (its child, or the cross trader)
+    #[account(mut, address = grid.trader @ HgridError::InvalidPhoenixAccount)]
+    pub trader: UncheckedAccount<'info>,
     pub phoenix: PhoenixAccounts<'info>,
     pub market: MarketAccounts<'info>,
 }
@@ -30,13 +31,14 @@ impl<'info> GridAddMargin<'info> {
             user_account,
             grid,
             cross_trader,
-            child_trader,
+            trader,
             phoenix,
             market,
         } = ctx.accounts;
         let tail = ctx.remaining_accounts;
 
         user_account.validate_owner(owner.key())?;
+        grid.validate_isolated()?;
         validate!(amount > 0, HgridError::InvalidGridParams)?;
 
         let global = phoenix.checked_global(tail)?;
@@ -46,7 +48,7 @@ impl<'info> GridAddMargin<'info> {
 
         phoenix
             .cpi(&user_account.to_account_info(), cross_trader, tail)
-            .transfer_collateral(child_trader, &market.perp_asset_map, amount, signer_seeds)?;
+            .transfer_collateral(trader, &market.perp_asset_map, amount, signer_seeds)?;
 
         grid.add_margin(amount)?;
 

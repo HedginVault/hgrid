@@ -28,7 +28,7 @@ the relayer, the app or the admin.**
 ### Owner: account and funds
 
 All funds enter and leave through the **cross account**. Children are funded from it and swept back into
-it.
+it; cross grids trade on it directly.
 
 | Instruction | Checks | Phoenix / Flight calls |
 |---|---|---|
@@ -43,13 +43,13 @@ it.
 | Instruction | Checks | Phoenix / Flight calls |
 |---|---|---|
 | `grid_create(args)` | below | below |
-| `grid_add_margin(amount)` | any status (a `Stopped` grid still holding a position can be topped up while it is closed out) | Phoenix `transfer_collateral` cross → child |
-| `grid_set_stops(stop_loss_ticks, take_profit_ticks)` | grid `Running`; each price 0 (unset) or at most twice the grid's top price, the fall trigger below the rise trigger (`InvalidGridParams`) | stores the prices; Phoenix `cancel_conditional_order` (if one is armed), then `place_position_conditional_order` on the child **only if the child holds a position** and a price is set |
-| `grid_stop` | grid `Running` or `Halted` | Phoenix `cancel_all` on the child; `cancel_conditional_order` if one is armed. Status → `Stopped` |
-| `grid_close_position(lots, worst_price_ticks)` | grid `Stopped`; owner chooses the size and the price cap; the six Flight accounts (Flight program, global state, builder authority, trader and state, Hawkeye) are optional: all or none (`InvalidFlightAccount`) | Phoenix IOC on the child, **reduce-only**, capped at `worst_price_ticks`. With the Flight accounts: through the Flight proxy at the grid's fee. Without them: straight to Phoenix, no builder fee. So the exit never depends on the admin's builder keys, the builder's Flight registration or Flight's fee cap |
-| `grid_close` | grid `Stopped`; the child has no position; **after the sweep the child's collateral is 0** (`ChildNotEmpty`) | Phoenix `cancel_all` on the child, then `transfer_collateral_child_to_parent` (the child's whole balance back to cross; Phoenix silently skips it while orders or a position remain, S3); frees the child; closes the Grid, rent to owner; `open_grids − 1` |
+| `grid_add_margin(amount)` | isolated grids only (`CrossGrid`); any status (a `Stopped` grid still holding a position can be topped up while it is closed out) | Phoenix `transfer_collateral` cross → child |
+| `grid_set_stops(stop_loss_ticks, take_profit_ticks)` | grid `Running`; each price 0 (unset) or at most twice the grid's top price, the fall trigger below the rise trigger (`InvalidGridParams`) | stores the prices; Phoenix `cancel_conditional_order` (if one is armed on the grid's market), then `place_position_conditional_order` on the grid's trader **only if it holds a position on the market** and a price is set |
+| `grid_stop` | grid `Running` or `Halted` | Phoenix `cancel_all` on the grid's trader and market; `cancel_conditional_order` if one is armed on the market. Status → `Stopped` |
+| `grid_close_position(lots, worst_price_ticks)` | grid `Stopped`; owner chooses the size and the price cap; the six Flight accounts (Flight program, global state, builder authority, trader and state, Hawkeye) are optional: all or none (`InvalidFlightAccount`) | Phoenix IOC on the grid's trader, **reduce-only**, capped at `worst_price_ticks`. With the Flight accounts: through the Flight proxy at the grid's fee. Without them: straight to Phoenix, no builder fee. So the exit never depends on the admin's builder keys, the builder's Flight registration or Flight's fee cap |
+| `grid_close` | grid `Stopped`; the trader has no position on the market (`PositionNotFlat`); isolated: **after the sweep the child's collateral is 0** (`ChildNotEmpty`) | Phoenix `cancel_all` on the grid's trader and market. Isolated: then `transfer_collateral_child_to_parent` (the child's whole balance back to cross; Phoenix silently skips it while orders or a position remain, S3), and frees the child. Cross: nothing to sweep. Closes the Grid, rent to owner; `open_grids − 1`; a cross grid's market is free for a new one |
 
-There's no way to take margin out of a running grid. Phoenix's sweep moves a child's whole balance and
+There's no way to take margin out of a running isolated grid. Phoenix's sweep moves a child's whole balance and
 needs the child flat. To shrink a grid, stop it and create it again.
 
 **None of the owner's exit instructions (`grid_stop`, `grid_close_position`, `grid_close`, `user_withdraw`,
@@ -58,20 +58,27 @@ needs the child flat. To shrink a grid, stop it and create it again.
 #### `grid_create`
 
 Arguments:
-- `child_index`, picked by the app: a free registered child first, otherwise the lowest unregistered index
-- `margin_amount`
+- `margin`, one of:
+  - `Isolated { child_index, amount }`: `child_index` picked by the app (a free registered child first,
+    otherwise the lowest unregistered index); `amount` moved into it from the cross account
+  - `Cross { asset_id }`: the orderbook's asset id, which seeds the Grid (one cross grid per market)
 - `mode`, `lower_ticks`, `step_ticks`, `levels` (`n`), `size_lots`
 - `start_level` (`e`, the level nearest the mark, as the app computed it)
 - `open_worst_price_ticks`, `stop_loss_ticks`, `take_profit_ticks`
 
 1. **Checks.**
    - `paused` does not hold `NEW_GRIDS`.
-   - `1 ≤ child_index ≤ 100` (`InvalidChildIndex`), and its bit isn't set in `children_in_use`
-     (`ChildInUse`). In practice a child in use is refused first by its live Grid PDA ("already in
-     use"), since Anchor creates the Grid before it checks constraints.
    - `n ≥ 2`, `step > 0`, `size > 0`, `e ≤ n`, and the top price `lower + n × step` doesn't overflow.
-   - `margin_amount > 0`.
-2. **Child.**
+   - `conditional_orders` is the `trader`'s conditional-orders PDA.
+   - Isolated: `1 ≤ child_index ≤ 100` (`InvalidChildIndex`), its bit isn't set in `children_in_use`
+     (`ChildInUse`), `amount > 0`, and `trader` is the child's PDA. In practice a child in use is
+     refused first by its live Grid PDA ("already in use"), since Anchor creates the Grid before the
+     handler runs.
+   - Cross: `asset_id` is the orderbook's (`InvalidGridParams`), `trader` is the cross trader
+     (`InvalidPhoenixAccount`), and the perp asset map doesn't mark the market isolated-only
+     (`IsolatedOnlyMarket`). A second cross grid on the market is refused by its live Grid PDA
+     ("already in use").
+2. **Child (Isolated).**
    - If the child isn't registered: Phoenix `register_trader` (isolated, `max_positions = 1`,
      subaccount `child_index`) and `create_conditional_orders_account` (capacity 2), then set the bit
      in `children_registered`. A child or conditional-orders account that already exists on Phoenix
@@ -82,57 +89,66 @@ Arguments:
      can't rest on a child without collateral.
    - Either way, Phoenix `sync_parent_to_child`, which copies the cross account's capabilities onto the
      child.
-3. **Fund.** Phoenix `transfer_collateral` of `margin_amount` from the cross account to the child.
+   - **Fund.** Phoenix `transfer_collateral` of `amount` from the cross account to the child.
+3. **Cross trader (Cross).** Creates the cross trader's conditional-orders account (capacity 8) on the
+   first cross grid. The cross trader must hold no position and no armed stop on this market
+   (`CrossMarketInUse`): a closed cross grid leaves its market flat, so this only trips on leftovers.
+   Nothing is moved.
 4. **Store.**
    - Writes the parameters and `fee_bps = config.fee_bps`; `asset_id` is read from the orderbook's
      header, so the band and stops always read the market's own position.
    - Works out the position band from the mode (accounts.md § What the mode becomes on chain).
-   - Sets the bit in `children_in_use` and `open_grids + 1`. Status is `Running`.
+   - Isolated: sets the bit in `children_in_use`. Either way `open_grids + 1`. Status is `Running`.
 5. **Open (Long and Short only).** One order through Flight:
-   `proxy_instruction_with_fee_override(0)` → Phoenix IOC on the child. The fee is 0 because a child
-   funded in the same transaction can't pay a Flight fee during Phoenix's deposit cooldown (S2; 0 slots
-   on mainnet today, 150 in the fixture). The opening pays only Phoenix's taker fee.
+   `proxy_instruction_with_fee_override(0)` → Phoenix IOC on the grid's trader. The fee is 0 because a
+   child funded in the same transaction can't pay a Flight fee during Phoenix's deposit cooldown (S2; 0
+   slots on mainnet today, 150 in the fixture); cross grids open the same way. The opening pays only
+   Phoenix's taker fee.
    - Long: buys `size × (n − e)`. Short: sells `size × e`.
    - The price is capped at `open_worst_price_ticks`.
    - **`min_base_lots_to_fill` = the full size**, so it fills completely or not at all. Not reduce-only.
-   - The program reads the child's position entry after the IOC (base lots and virtual quote lots;
+   - The program reads the trader's position entry on the market after the IOC (base lots and virtual quote lots;
      return data is gone once Flight charges a fee, S6) and stores `open_base_lots` and `open_quote_lots`.
    - If the order doesn't fill completely, **the whole transaction fails**: no grid, no transfer, no
      position. A Long grid already at the top level (or a Short grid at the bottom) has nothing to open
      and skips this step.
-6. **Stops.** The prices are always stored. If either is set **and the child now holds a position**,
-   Phoenix `place_position_conditional_order` on the child, `Percent(100)` (accounts.md § Stops).
+6. **Stops.** The prices are always stored. If either is set **and the trader now holds a position on
+   the market**, Phoenix `place_position_conditional_order` on the trader, `Percent(100)` (accounts.md
+   § Stops).
    Otherwise (Neutral, or an opening skipped at the edge) nothing is placed: Phoenix refuses a stop on a
    flat position (S9), and the relayer arms it later with `grid_arm_stops`.
 7. Emits `GridCreated`.
 
-The app runs the pilot's margin check before this, sizing `margin_amount` so the grid isn't liquidated
-inside its own range. The program doesn't repeat it: it would need the mark price and the leverage tiers,
-and a grid can only lose its own margin.
+The app runs the pilot's margin check before this, sizing an isolated grid's `amount` so the grid isn't
+liquidated inside its own range. The program doesn't repeat it: it would need the mark price and the
+leverage tiers, and an isolated grid can only lose its own margin. For a cross grid the app checks the
+cross account as a whole, every cross grid's range included; Phoenix's own initial-margin check on each
+order is the only on-chain limit.
 
 ### Relayer
 
 | Instruction | Checks | Phoenix / Flight calls |
 |---|---|---|
-| `grid_place_orders(grid, orders: [(level, side)])` | below; at most 12 orders per call | per order: Flight proxy → Phoenix limit order on the child |
-| `grid_cancel_orders(grid, All \| ById(ids))` | signer is a listed relayer; grid not `Stopped` | Phoenix `cancel_all` or `cancel_orders_by_id` on the child |
-| `grid_halt(grid, reason)` | signer is a listed relayer; grid `Running` | Phoenix `cancel_all` on the child. Status → `Halted`. The stop order is left in place |
-| `grid_arm_stops(grid)` | signer is a listed relayer; grid `Running`; a stored price is set; the child holds a position; no stop armed on the closing side (`StopArmed`) | Phoenix `place_position_conditional_order` with the Grid's **stored** prices, `Percent(100)`. If a stop is armed on the wrong side (a Neutral grid whose position flipped sign since it was armed; the side is read from the conditional-orders account), it is cancelled first and re-placed on the closing side. The relayer can't choose a price |
+| `grid_place_orders(grid, orders: [(level, side)])` | below; at most 12 orders per call | per order: Flight proxy → Phoenix limit order on the grid's trader |
+| `grid_cancel_orders(grid, All \| ById(ids))` | signer is a listed relayer; grid not `Stopped` | Phoenix `cancel_all` or `cancel_orders_by_id` on the grid's trader and market. On the cross trader `cancel_all` covers this market's orders only, which are this grid's |
+| `grid_halt(grid, reason)` | signer is a listed relayer; grid `Running` | Phoenix `cancel_all` on the grid's trader and market. Status → `Halted`. The stop order is left in place |
+| `grid_arm_stops(grid)` | signer is a listed relayer; grid `Running`; a stored price is set; the trader holds a position on the market; no stop armed on the market's closing side (`StopArmed`) | Phoenix `place_position_conditional_order` with the Grid's **stored** prices, `Percent(100)`. If a stop is armed on the wrong side (a Neutral grid whose position flipped sign since it was armed; the side is read from the conditional-orders account), it is cancelled first and re-placed on the closing side. The relayer can't choose a price |
 
 #### `grid_place_orders`: the light checks
 
 The relayer passes a **level index** and a side, never a price or a size. For each order:
 
 1. The signer is in `config.relayers`, `paused` doesn't hold `PLACE`, and the grid is `Running`.
-2. The orderbook and the child trader are the grid's.
+2. The orderbook and the trader are the grid's.
 3. `level ≤ n`; price = `lower_ticks + level × step_ticks`; size = `size_lots`.
 4. The order sent: a plain **limit** order at the level price, size `size_lots`,
    `client_order_id = level`, self-trade `CancelProvide`. Sent as Flight
    `proxy_instruction_with_fee_override(grid.fee_bps)` around Phoenix `place_limit_order`, with the
    UserAccount's seeds signing as trader authority. Phoenix's own checks (margin, order limits) apply on
    top. A buy above the market or a sell below it fills at once at the level price or better (taker).
-5. **Position band, after the order.** The program then reads the child's single position `p`. The read
-   comes after a Phoenix CPI on the child, so earlier maker fills are settled into it (S7). A buy requires
+5. **Position band, after the order.** The program then reads the trader's position `p` on the grid's
+   market. The read comes after a Phoenix CPI on the trader, so earlier maker fills are settled into it
+   (S7). A buy requires
    `p + size ≤ max_long_lots`; a sell requires `p − size ≥ −max_short_lots`. A breach fails the whole
    transaction, so nothing rests or fills.
 
@@ -149,7 +165,7 @@ its heap upward to 256 KiB: a call of more than about five orders must carry Com
 |---|---|
 | Place an order at a price the owner did not choose | impossible: the price is computed from a level index |
 | Send the wrong side so it fills at once | **accepted.** It fills at the level price or better (≤ level for a buy, ≥ for a sell), pays the taker fee and the builder fee, and the band still holds |
-| Stack several orders at one level, so the position grows past the band when they fill | **accepted.** The band checks filled position only, not resting orders. The loss is capped by the grid's isolated margin: at worst that one child is liquidated, and the cross balance and other grids are untouched |
+| Stack several orders at one level, so the position grows past the band when they fill | **accepted.** The band checks filled position only, not resting orders. Isolated grid: the loss is capped by the grid's margin; at worst that one child is liquidated, and the cross balance and other grids are untouched. **Cross grid: the loss is capped only by the cross balance**; at worst the cross account is liquidated, taking every cross grid's position and the free balance (isolated grids are untouched). Accepted for cross grids too (user decision, 2026-12-05): the owner opts into cross margin per grid |
 | Churn place and cancel | costs the relayer its own transaction fees; nothing is charged for unfilled orders |
 | Halt grids or stop serving them | orders already resting keep working; the owner can stop and exit alone |
 | Arm stops | only the Grid's stored prices, only once; the owner sets them |
@@ -170,7 +186,7 @@ own fee (maker 0.5 bps, taker 3.5 bps). Orders that never fill, and cancelled or
 |---|---|---|
 | Opening IOC | none | sent with fee override 0 (S2); only Phoenix's taker fee |
 | Owner's `grid_close_position` without Flight accounts | none | straight to Phoenix; only Phoenix's taker fee |
-| Owner's `grid_close_position` with Flight accounts, a relayer order that fills at once | Direct | Flight moves the fee from the child's collateral to `flight_builder_trader`, in the same transaction ("Found trade amount …, collected fee: …") |
+| Owner's `grid_close_position` with Flight accounts, a relayer order that fills at once | Direct | Flight moves the fee from the grid's trader's collateral (the child, or the cross account) to `flight_builder_trader`, in the same transaction ("Found trade amount …, collected fee: …") |
 | A grid's resting limit order filled later by someone else | Pending | Phoenix's backend collects it with the exchange fee when the order fills, and sends it to the builder authority as a pending escrow payment, T+1 (docs.phoenix.trade/builder-codes.md). Nothing shows on chain at the fill (S1) |
 
 hgrid keeps **no fee accounting**: no owed balance, no collect instruction, no volume counters. Phoenix
@@ -236,6 +252,11 @@ sequenceDiagram
 
 A Neutral grid skips the opening order. A later grid reusing child 1 skips the registration.
 
+A cross grid skips the child entirely: `grid_create(Cross { asset_id }, ...)` registers nothing, syncs
+nothing and moves nothing. The opening IOC and the stop go to the cross trader, and the stop lands in the
+cross trader's conditional-orders account (created by the user's first cross grid). The same user can run
+a Long cross grid on BTC and a Short cross grid on ETH, both backed by one cross balance.
+
 ### 4. The relayer runs the grid
 
 ```mermaid
@@ -275,9 +296,10 @@ sequenceDiagram
     Note over H: Grid Halted
 ```
 
-A liquidation goes the same way, with `reason = liquidated`. It only ever takes this child's
-collateral. The owner then calls `grid_stop` and `grid_close`, and whatever is left in the child returns
-to the cross account.
+A liquidation goes the same way, with `reason = liquidated`. On an isolated grid it only ever takes this
+child's collateral; the owner then calls `grid_stop` and `grid_close`, and whatever is left in the child
+returns to the cross account. On a cross grid it takes the cross account: the relayer halts **every**
+cross grid of the user, and each is stopped and closed the same way (nothing to sweep).
 
 ### 6. The owner leaves (no relayer needed)
 
@@ -313,8 +335,11 @@ sequenceDiagram
 `InvalidGridParams` (bad parameters, inverted stop prices or one above twice the top price, an empty or over-long `grid_place_orders`),
 `InvalidChildIndex`, `ChildInUse`, `ChildNotEmpty`, `GridNotRunning`, `GridNotStopped`, `GridStopped`,
 `LevelOutOfRange`, `PositionBandExceeded`, `PositionNotFlat`, `NoPosition` (`grid_arm_stops`,
-`grid_close_position` on a flat child), `OpenGridsRemain`, `TraderNotEmpty`, `InvalidPhoenixAccount`,
-`InvalidFlightAccount`, `OpeningNotFilled`, `StopArmed`, `NoStops`, `NothingToClaim`, `MathOverflow`.
+`grid_close_position` on a flat market), `OpenGridsRemain`, `TraderNotEmpty`, `InvalidPhoenixAccount`,
+`InvalidFlightAccount`, `OpeningNotFilled`, `StopArmed`, `NoStops`, `NothingToClaim`,
+`IsolatedOnlyMarket` (a cross grid on an isolated-only market), `CrossGrid` (`grid_add_margin` on a
+cross grid), `CrossMarketInUse` (a cross grid on a market where the cross trader already holds a
+position or stop), `MathOverflow`.
 Errors of the shared CPI layer (`PhoenixCpiError`) start at 7000.
 
 ## Verified and open
