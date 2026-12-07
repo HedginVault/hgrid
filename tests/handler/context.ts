@@ -255,6 +255,16 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
 
   const gridHalt = gridCancelOrders;
 
+  /// Without the Flight accounts: the script adds them, or nulls for the direct path.
+  const gridRelayerClose = (relayer = wallet.publicKey) => ({
+    ...relayerGrid(relayer),
+    owner: user.owner,
+    crossTrader: user.cross,
+    conditionalOrders: user.conditionalOrders,
+    phoenix: phoenixAccounts(),
+    market: marketAccounts(exchange, market),
+  });
+
   const gridArmStops = (relayer = wallet.publicKey) => ({
     ...relayerGrid(relayer),
     conditionalOrders: user.conditionalOrders,
@@ -291,6 +301,7 @@ export async function getContext(owner = orWallet(OWNER), childIndex = CHILD_IND
       gridCancelOrders,
       gridHalt,
       gridArmStops,
+      gridRelayerClose,
     },
   };
 }

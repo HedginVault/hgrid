@@ -37,6 +37,7 @@ grid-place-orders = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handl
 grid-cancel-orders = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/grid_cancel_orders.ts"
 grid-halt = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/grid_halt.ts"
 grid-arm-stops = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/grid_arm_stops.ts"
+grid-relayer-close = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/grid_relayer_close.ts"
 builder-claim-fees = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/builder_claim_fees.ts"
 status = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/status.ts"
 

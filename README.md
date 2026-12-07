@@ -4,15 +4,21 @@
 
 # hgrid
 
-**Grid trading on Phoenix Perpetuals, run by a relayer that can only place the grid's own orders.**
+**Grid trading on Phoenix Perpetuals, run by a relayer that can only place the grid's own orders, or close the grid at market.**
 
 </div>
 
 ---
 
 Anchor program for grid trading on Phoenix Perpetuals, each grid on an isolated child account or on
-the user's cross account (one cross grid per market). A listed relayer places a grid's orders (the grid's prices and size only); the owner alone moves funds and
-can always exit; the protocol fee is a Phoenix Flight builder fee.
+the user's cross account (one cross grid per market). A listed relayer places a grid's orders (the grid's prices and size only) and can close
+a grid at market (`grid_relayer_close`, for the owner's P&L targets); the owner alone moves funds and can always exit; the protocol fee is a
+Phoenix Flight builder fee.
+
+**Security note:** a relayer key can close **any** grid, at whatever `worst_price_ticks` it chooses. The close is reduce-only
+and the money stays in the user's cross account, but a leaked key could realize losses at a bad price. The admin blocks it
+alone with `pause::RELAYER_CLOSE` (order placement keeps running); see [lifecycle.md § What a stolen relayer key can still
+do](docs/lifecycle.md#what-a-stolen-relayer-key-can-still-do).
 
 - Design: [docs/superpowers/specs/2026-12-03-hgrid-program-design.md](docs/superpowers/specs/2026-12-03-hgrid-program-design.md)
 - Accounts: [docs/accounts.md](docs/accounts.md) · Instructions and flows: [docs/lifecycle.md](docs/lifecycle.md)
@@ -64,12 +70,13 @@ anchor run status --provider.cluster <url>                     # read-only
 anchor run grid-create --provider.cluster <url>                # simulate only
 SEND=true anchor run grid-create --provider.cluster <url>      # simulate and send
 CLOSE_DIRECT=true anchor run grid-close-position --provider.cluster <url>  # skip Flight
+RELAYER_CLOSE_REASON=takeProfit anchor run grid-relayer-close --provider.cluster <url>  # worst price: CLOSE_POSITION.worstUsd
 ```
 
 Full flow: `config-initialize` → `user-initialize` → `phoenix-onboard` → `user-deposit` → `grid-create` →
 `grid-place-orders` → (`grid-set-stops`, `grid-arm-stops`, `grid-add-margin`, `grid-cancel-orders`, `grid-halt`) →
 `grid-stop` → `grid-close-position` → `grid-close` → `user-withdraw` (→ `user-claim-withdrawal` if queued) →
-`user-close`. Relayer handlers (`grid-place-orders`, `grid-cancel-orders`, `grid-halt`, `grid-arm-stops`) need the
+`user-close`. Relayer handlers (`grid-place-orders`, `grid-cancel-orders`, `grid-halt`, `grid-arm-stops`, `grid-relayer-close`) need the
 wallet in `config.relayers`; set `OWNER` to act on another wallet's UserAccount.
 
 Actions that aren't program instructions:

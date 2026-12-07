@@ -34,7 +34,7 @@ UserAccount PDA as trader authority.
 |---|---|---|---|---|
 | ProtocolConfig | hgrid | `["config"]` | program | 365 B, ~0.0025 SOL; never closed |
 | UserAccount | hgrid | `["user", owner]` | wallet | 172 B, ~0.0015 SOL; refunded by `user_close` |
-| Grid | hgrid | Isolated: `["grid", user_account, [child_index]]`. Cross: `["grid", user_account, [0, asset_id (u32 LE)]]` | live grid | 304 B, ~0.0022 SOL; refunded by `grid_close` |
+| Grid | hgrid | Isolated: `["grid", user_account, [child_index]]`. Cross: `["grid", user_account, [0, asset_id (u32 LE)]]` | live grid | 304 B, ~0.0022 SOL; refunded to the owner by `grid_close` or `grid_relayer_close` |
 | Phoenix **cross** trader | Phoenix | `["trader", user_account, [0, 0]]` | user | ~0.0084 SOL (32 positions, Phoenix's minimum); not refunded (Phoenix 0.6.5's `close_trader_account` is a possible future refund, out of scope) |
 | Phoenix **isolated child** trader | Phoenix | `["trader", user_account, [0, i]]`, `i = 1..=100` | grid running at once | ~0.0021 SOL (280 B, 1 position); never refunded, **reused** by the next grid |
 | Child's conditional-orders account | Phoenix | `["conditional_orders", child_trader]` | child | capacity 2 (slot 0 is reserved, so it holds one order): 320 B, ~0.0023 SOL; reused with the child. Capacity 1 is broken: the first order grows it to 3,792 B (S9) |
@@ -95,7 +95,7 @@ parameters.
 | `flight_builder_authority` | Pubkey | The protocol's Flight builder authority. |
 | `flight_builder_state` | Pubkey | Flight's `builder_state` PDA for that authority. Stored, so no derivation per order. |
 | `flight_builder_trader` | Pubkey | The protocol's Phoenix trader that receives builder fees. |
-| `paused` | u8 (flags) | `NEW_GRIDS` blocks `grid_create`; `PLACE` blocks `grid_place_orders`. Never blocks an owner's exit. |
+| `paused` | u8 (flags) | `NEW_GRIDS` (1) blocks `grid_create`; `PLACE` (2) blocks `grid_place_orders`; `RELAYER_CLOSE` (4) blocks `grid_relayer_close`. Never blocks an owner's exit. |
 | `bump` | u8 | |
 | `version` | u8 | Layout version (`CONFIG_VERSION` = 1), for future migrations. |
 | `reserve` | [u8; 64] | Zeroed room for future fields. |
@@ -200,10 +200,14 @@ stateDiagram-v2
     Running --> Stopped: grid_stop (owner)
     Halted --> Stopped: grid_stop (owner)
     Stopped --> [*]: grid_close (owner: market flat; Isolated: swept to cross, child freed)
+    Running --> [*]: grid_relayer_close (relayer: P&L target hit, position closed at market)
+    Halted --> [*]: grid_relayer_close (relayer)
+    Stopped --> [*]: grid_relayer_close (relayer)
 ```
 
 - **Running**: the relayer may place and cancel the grid's orders.
-- **Halted**: the relayer cancelled everything and stopped serving it. Only the owner acts from here.
+- **Halted**: the relayer cancelled everything and stopped serving it. Only the owner acts from here,
+  apart from the relayer's `grid_relayer_close`.
 - **Stopped**: the owner stopped it. No orders, and the stop order is cancelled. It stays until the
   owner flattens any position left and closes it.
 
@@ -236,8 +240,8 @@ carried over from the Hedgin vault's `protocol/phoenix.rs`. New: the isolated-ch
 | ProtocolConfig | | | all fields | read |
 | UserAccount | create, close | | | read |
 | Collateral (cross ↔ wallet) | deposit, withdraw | **nothing** | **nothing** | |
-| Collateral (cross ↔ child) | into a child at creation and `grid_add_margin`; back at `grid_close` (isolated grids) | **nothing** | **nothing** | |
+| Collateral (cross ↔ child) | into a child at creation and `grid_add_margin`; back at `grid_close` (isolated grids) | back to cross only, at `grid_relayer_close` | **nothing** | |
 | Grid parameters | set at creation; stops any time | arm the stored stops (`grid_arm_stops`) | | |
-| Grid status | stop, close | halt | | |
-| Grid orders | cancel (via stop) | place (checked), cancel | | |
+| Grid status | stop, close | halt, close (`grid_relayer_close`: whole position at market, then the grid) | | |
+| Grid orders | cancel (via stop) | place (checked), cancel; a reduce-only IOC for the whole position (`grid_relayer_close`) | | |
 | Fee rate of a grid | | | only for grids created after the change | |

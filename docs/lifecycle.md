@@ -8,12 +8,13 @@ how a grid lives from setup to exit. The accounts are described in [accounts.md]
 | Party | Holds | Signs |
 |---|---|---|
 | **Owner** | their wallet | `user_initialize`, `user_deposit`, `user_withdraw`, `user_claim_withdrawal`, `grid_create`, `grid_add_margin`, `grid_set_stops`, `grid_stop`, `grid_close_position`, `grid_close`, `user_close` |
-| **Relayer** | one of up to 4 keys listed in `ProtocolConfig.relayers` | `grid_place_orders`, `grid_cancel_orders`, `grid_halt`, `grid_arm_stops` |
+| **Relayer** | one of up to 4 keys listed in `ProtocolConfig.relayers` | `grid_place_orders`, `grid_cancel_orders`, `grid_halt`, `grid_arm_stops`, `grid_relayer_close` |
 | **Admin** | the config's admin key (a multisig) | `config_initialize`, `config_update`, `admin_propose`, `admin_accept` (by the proposed key) |
 
 The rule the instructions are built around: **the relayer can only place the grid's own orders, at the
-grid's own prices and size, cancel them, and arm the grid's stored stops. It can never move funds. The owner can always exit without
-the relayer, the app or the admin.**
+grid's own prices and size, cancel them, arm the grid's stored stops, and close a grid at market
+(`grid_relayer_close`, for the owner's P&L targets, which live off chain). It can never move funds out of
+the user's Phoenix accounts. The owner can always exit without the relayer, the app or the admin.**
 
 ## Instructions
 
@@ -133,6 +134,7 @@ order is the only on-chain limit.
 | `grid_cancel_orders(grid, All \| ById(ids))` | signer is a listed relayer; grid not `Stopped` | Phoenix `cancel_all` or `cancel_orders_by_id` on the grid's trader and market. On the cross trader `cancel_all` covers this market's orders only, which are this grid's |
 | `grid_halt(grid, reason)` | signer is a listed relayer; grid `Running` | Phoenix `cancel_all` on the grid's trader and market. Status → `Halted`. The stop order is left in place |
 | `grid_arm_stops(grid)` | signer is a listed relayer; grid `Running`; a stored price is set; the trader holds a position on the market; no stop armed on the market's closing side (`StopArmed`) | Phoenix `place_position_conditional_order` with the Grid's **stored** prices, `Percent(100)`. If a stop is armed on the wrong side (a Neutral grid whose position flipped sign since it was armed; the side is read from the conditional-orders account), it is cancelled first and re-placed on the closing side. The relayer can't choose a price |
+| `grid_relayer_close(worst_price_ticks, reason)` | signer is a listed relayer; `paused` doesn't hold `RELAYER_CLOSE`; any status (`Running`, `Halted`, `Stopped`); `owner` (writable, not a signer) is `user_account.owner`; the six Flight accounts optional, all or none (`InvalidFlightAccount`); then as `grid_close` (`PositionNotFlat`, `ChildNotEmpty`) | The three owner exits in one instruction, through the same code: `grid_stop`'s cancels (`cancel_all`, the market's stop), then, if the position read after them (pending fills settled, S7) isn't flat, a reduce-only IOC for the **whole** position capped at `worst_price_ticks` (through Flight at the grid's fee, or straight to Phoenix), then `grid_close`'s flat check, sweep and close, rent to the owner. An IOC that doesn't fill completely fails the flat check and **reverts everything**: the grid keeps running with its orders and stop. Emits `GridRelayerClosed { grid, reason, base_lots, quote_lots, swept_quote_lots }`; `reason` (`TakeProfit`, `StopLoss`, `Other`) is only emitted |
 
 #### `grid_place_orders`: the light checks
 
@@ -169,7 +171,8 @@ its heap upward to 256 KiB: a call of more than about five orders must carry Com
 | Churn place and cancel | costs the relayer its own transaction fees; nothing is charged for unfilled orders |
 | Halt grids or stop serving them | orders already resting keep working; the owner can stop and exit alone |
 | Arm stops | only the Grid's stored prices, only once; the owner sets them |
-| Withdraw, move margin, change a grid or the fee | no relayer instruction can |
+| Close any grid at a bad price (`grid_relayer_close` with a loose `worst_price_ticks`) | **accepted** (owner decision, 2026-12-08: the relayer is trusted to fire P&L targets). The IOC is reduce-only, so it can only close, never open or flip; the money stays in the user's cross account. The admin can block it alone with `pause::RELAYER_CLOSE`, leaving order placement running |
+| Withdraw, move margin out, change a grid or the fee | no relayer instruction can (`grid_relayer_close` only sweeps a child back to the user's cross account) |
 
 ## Fees
 
@@ -186,7 +189,7 @@ own fee (maker 0.5 bps, taker 3.5 bps). Orders that never fill, and cancelled or
 |---|---|---|
 | Opening IOC | none | sent with fee override 0 (S2); only Phoenix's taker fee |
 | Owner's `grid_close_position` without Flight accounts | none | straight to Phoenix; only Phoenix's taker fee |
-| Owner's `grid_close_position` with Flight accounts, a relayer order that fills at once | Direct | Flight moves the fee from the grid's trader's collateral (the child, or the cross account) to `flight_builder_trader`, in the same transaction ("Found trade amount …, collected fee: …") |
+| Owner's `grid_close_position` or `grid_relayer_close` with Flight accounts, a relayer order that fills at once | Direct | Flight moves the fee from the grid's trader's collateral (the child, or the cross account) to `flight_builder_trader`, in the same transaction ("Found trade amount …, collected fee: …") |
 | A grid's resting limit order filled later by someone else | Pending | Phoenix's backend collects it with the exchange fee when the order fills, and sends it to the builder authority as a pending escrow payment, T+1 (docs.phoenix.trade/builder-codes.md). Nothing shows on chain at the fill (S1) |
 
 hgrid keeps **no fee accounting**: no owed balance, no collect instruction, no volume counters. Phoenix
@@ -320,21 +323,47 @@ sequenceDiagram
     O->>H: user_close (optional)
 ```
 
-### 7. Admin changes
+### 7. The relayer closes a grid (P&L target)
+
+The grid service watches each grid's P&L % against the owner's targets (stored only in the service) and,
+when one is hit, closes the grid in one instruction. The grid may be Running, Halted or Stopped (an owner
+part-close before it is harmless: the close sizes itself from the position read inside the instruction).
+
+```mermaid
+sequenceDiagram
+    participant R as Relayer
+    participant H as hgrid
+    participant F as Flight
+    participant X as Phoenix
+    Note over R: P&L % ≥ take profit (or ≤ −stop loss)
+    R->>H: grid_relayer_close(worst = mark ∓ slippage, reason = TakeProfit)
+    H->>X: cancel_all(trader), cancel_conditional_order (settles pending fills)
+    H->>F: proxy(fee_bps) IOC reduce-only for the whole position ≤ worst
+    F->>X: place_market_order on the trader
+    H->>X: cancel_all, flat check; Isolated: transfer_collateral_child_to_parent
+    Note over H: Grid closed, rent to the owner, slot free; GridRelayerClosed
+```
+
+If the book is too thin to fill the whole position within `worst_price_ticks`, the flat check fails and the
+transaction reverts: the grid keeps running untouched, and the service retries. Measured in hgrid: an isolated
+grid with resting orders, an armed stop and a position, through Flight, 251k CU, 22 accounts, 920 bytes.
+
+### 8. Admin changes
 
 - **Fee change:** `config_update(fee_bps)`. Running grids keep the rate stored on them; new grids get the
   new one.
 - **Relayer rotation:** replace a key in `relayers`. The old key loses access immediately; nothing per
   grid changes.
 - **Pause:** `PLACE` stops all relayer placing, for example during an incident. Resting orders stay and
-  owners can still exit. `NEW_GRIDS` stops creation.
+  owners can still exit. `NEW_GRIDS` stops creation. `RELAYER_CLOSE` stops `grid_relayer_close` (say, a
+  suspected leaked relayer key) while placing goes on; leave it off so P&L targets still fire.
 
 ## Errors
 
 `HgridError`: `Unauthorized`, `NotRelayer`, `Paused`, `FeeTooHigh`, `NoPendingAdmin`,
 `InvalidGridParams` (bad parameters, inverted stop prices or one above twice the top price, an empty or over-long `grid_place_orders`),
 `InvalidChildIndex`, `ChildInUse`, `ChildNotEmpty`, `GridNotRunning`, `GridNotStopped`, `GridStopped`,
-`LevelOutOfRange`, `PositionBandExceeded`, `PositionNotFlat`, `NoPosition` (`grid_arm_stops`,
+`LevelOutOfRange`, `PositionBandExceeded`, `PositionNotFlat` (`grid_close`, and `grid_relayer_close` when its IOC didn't fill), `NoPosition` (`grid_arm_stops`,
 `grid_close_position` on a flat market), `OpenGridsRemain`, `TraderNotEmpty`, `InvalidPhoenixAccount`,
 `InvalidFlightAccount`, `OpeningNotFilled`, `StopArmed`, `NoStops`, `NothingToClaim`,
 `IsolatedOnlyMarket` (a cross grid on an isolated-only market), `CrossGrid` (`grid_add_margin` on a
