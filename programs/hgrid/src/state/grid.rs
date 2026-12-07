@@ -36,7 +36,7 @@ pub enum HaltReason {
     Other,
 }
 
-#[derive(AnchorSerialize, AnchorDeserialize, InitSpace, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
 /// Why the relayer closed a grid. Only emitted, never stored.
 pub enum RelayerCloseReason {
     TakeProfit,

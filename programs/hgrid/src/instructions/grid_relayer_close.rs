@@ -129,6 +129,8 @@ impl<'info> GridRelayerClose<'info> {
             (0, 0)
         };
 
+        // close_grid_flat's own cancel_all is deliberate: it settles the IOC's fills before the
+        // flat check
         let swept = close_grid_flat(
             &cpi,
             &phoenix_market,
