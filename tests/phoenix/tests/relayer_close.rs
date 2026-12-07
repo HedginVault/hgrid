@@ -1,6 +1,9 @@
 //! `grid_relayer_close`: the relayer cancels a grid's orders and stop, closes its whole position
 //! at market (reduce-only) and closes the grid, all or nothing.
-use hgrid::{constants::pause, GridMode, GridStatus, HaltReason, RelayerCloseReason, Side::*};
+use hgrid::{
+    constants::pause, events::GridRelayerClosed, GridMode, GridStatus, HaltReason,
+    RelayerCloseReason, Side::*,
+};
 use hgrid_phoenix_tests::*;
 
 const MARGIN: u64 = 3_000 * USDC;
@@ -69,6 +72,7 @@ fn closes_running_isolated_with_position() {
     let grid = user.grid(1);
     let rent = h.lamports(&grid);
     let owner_before = h.lamports(&user.key);
+    let position = sol_position(&h, &user, 1);
     let child_before = h.trader(&user.child(1)).header.quote_lot_collateral;
     let cross_before = h.trader(&user.cross).header.quote_lot_collateral;
     let book_before = h.book_orders(SOL).len();
@@ -90,6 +94,22 @@ fn closes_running_isolated_with_position() {
     assert!(
         (swept - child_before).abs() < 30 * USDC as i64,
         "the child's collateral, less fees and PnL, moved to the cross trader: {swept} vs {child_before}"
+    );
+
+    let event: GridRelayerClosed = event(&result).expect("GridRelayerClosed");
+    assert_eq!(event.grid, grid);
+    assert_eq!(event.reason, RelayerCloseReason::TakeProfit);
+    assert_eq!(event.base_lots, position, "the whole long was sold");
+    // the long's cost was negative; selling ~5 SOL near $150 (1 base lot x 1 tick = 10 quote lots)
+    let notional = h.price_ticks(SOL, 150.0) as i64 * position * 10;
+    assert!(
+        event.quote_lots < 0 && (-event.quote_lots - notional).abs() < notional / 20,
+        "quote_lots {} vs notional {notional}",
+        event.quote_lots
+    );
+    assert_eq!(
+        event.swept_quote_lots as i64, swept,
+        "the event reports the sweep"
     );
 }
 
@@ -255,7 +275,15 @@ fn refuses_non_relayer() {
     let mut h = HgridHarness::with_config();
     let user = long_grid(&mut h);
     let worst = h.price_ticks(SOL, 140.0);
-    let ix = h.grid_relayer_close_ix(&user, &user.seed, 1, SOL, worst, RelayerCloseReason::Other);
+    let ix = h.grid_relayer_close_ix(
+        &user,
+        &user.seed,
+        1,
+        SOL,
+        worst,
+        RelayerCloseReason::Other,
+        true,
+    );
     err("owner as relayer", &h.send(&[ix], &user.seed), "NotRelayer");
     assert!(h.account_exists(&user.grid(1)));
 }
@@ -288,6 +316,7 @@ fn fits_compute() {
         SOL,
         worst,
         RelayerCloseReason::TakeProfit,
+        true,
     );
     let size = h.transaction_size(&[ix.clone()], &h.signer(RELAYER));
     let accounts = ix.accounts.len();
@@ -300,4 +329,92 @@ fn fits_compute() {
     );
     assert!(cu < 1_400_000, "{cu} CU");
     assert!(size <= 1_232, "{size} bytes");
+}
+
+/// Another wallet passed as `owner` can't take the grid's rent.
+#[test]
+fn refuses_wrong_owner() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    let thief = h.wallet();
+    let worst = h.price_ticks(SOL, 140.0);
+    let mut ix = h.grid_relayer_close_ix(
+        &user,
+        RELAYER,
+        1,
+        SOL,
+        worst,
+        RelayerCloseReason::Other,
+        true,
+    );
+    let owner = ix
+        .accounts
+        .iter()
+        .position(|meta| meta.pubkey == user.key)
+        .unwrap();
+    ix.accounts[owner].pubkey = thief.key;
+    err("wrong owner", &h.send(&[ix], RELAYER), "Unauthorized");
+    assert!(h.account_exists(&user.grid(1)));
+}
+
+/// A grid of another user can't be closed through this user's accounts.
+#[test]
+fn refuses_grid_of_another_user() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    let other = long_grid(&mut h);
+    let worst = h.price_ticks(SOL, 140.0);
+    let mut ix = h.grid_relayer_close_ix(
+        &user,
+        RELAYER,
+        1,
+        SOL,
+        worst,
+        RelayerCloseReason::Other,
+        true,
+    );
+    let grid = ix
+        .accounts
+        .iter()
+        .position(|meta| meta.pubkey == user.grid(1))
+        .unwrap();
+    ix.accounts[grid].pubkey = other.grid(1);
+    err(
+        "other user's grid",
+        &h.send(&[ix], RELAYER),
+        "InvalidPhoenixAccount",
+    );
+    assert!(h.account_exists(&user.grid(1)));
+    assert!(h.account_exists(&other.grid(1)));
+}
+
+/// Without the Flight accounts the IOC goes straight to Phoenix: no builder fee.
+#[test]
+fn closes_without_flight() {
+    let mut h = HgridHarness::with_config();
+    let user = long_grid(&mut h);
+    h.past_cooldown();
+    let grid = user.grid(1);
+    let rent = h.lamports(&grid);
+    let owner_before = h.lamports(&user.key);
+    let builder_before = h.builder_collateral();
+    let worst = h.price_ticks(SOL, 140.0);
+    let ix = h.grid_relayer_close_ix(
+        &user,
+        RELAYER,
+        1,
+        SOL,
+        worst,
+        RelayerCloseReason::StopLoss,
+        false,
+    );
+
+    let result = h.send(&[ix], RELAYER);
+    ok("relayer close direct", &result);
+    assert!(!has_log(&result, "Phoenix Flight: Proxy"));
+    assert_eq!(h.builder_collateral(), builder_before, "no builder fee");
+    assert_closed(&h, &user, &grid, rent, owner_before);
+    let event: GridRelayerClosed = event(&result).expect("GridRelayerClosed");
+    assert_eq!(event.reason, RelayerCloseReason::StopLoss);
+    assert!(event.base_lots > 0);
 }

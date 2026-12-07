@@ -13,6 +13,7 @@ phoenix-cpi = { path = "../../crates/phoenix-cpi" }
 hgrid = { path = "../../programs/hgrid", features = ["no-entrypoint"] }
 bytemuck = "1"
 anchor-lang = "1.2.0"
+base64 = "0.22"
 borsh = "1"
 phoenix-rise-ix = { version = "=0.6.5", features = ["solana"] }
 phoenix-rise-litesvm-test = "=0.6.5"

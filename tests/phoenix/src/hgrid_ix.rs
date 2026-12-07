@@ -799,8 +799,9 @@ impl HgridHarness {
         self.send(&[ix], RELAYER)
     }
 
-    /// `grid_relayer_close` on `user`'s grid `index`, signed by `signer_seed`, with Flight's
-    /// accounts.
+    /// `grid_relayer_close` on `user`'s grid `index`, signed by `signer_seed`; `with_flight`
+    /// passes Flight's accounts (builder fee charged), otherwise the IOC goes straight to Phoenix.
+    #[allow(clippy::too_many_arguments)]
     pub fn grid_relayer_close_ix(
         &self,
         user: &User,
@@ -809,9 +810,11 @@ impl HgridHarness {
         symbol: &str,
         worst_price_ticks: u64,
         reason: RelayerCloseReason,
+        with_flight: bool,
     ) -> Instruction {
         let trader = user.trader(index);
         let flight = self.flight_accounts();
+        let some = |key: Pubkey| with_flight.then_some(key);
         self.hgrid_ix(
             acc::GridRelayerClose {
                 relayer: self.signer(signer_seed),
@@ -824,22 +827,34 @@ impl HgridHarness {
                 conditional_orders: conditional_orders_address(&trader),
                 phoenix: self.phoenix_accounts(),
                 market: self.market_accounts(symbol),
-                flight_program: Some(flight.flight_program),
-                flight_global_state: Some(flight.flight_global_state),
-                builder_authority: Some(flight.builder_authority),
-                builder_trader: Some(flight.builder_trader),
-                builder_state: Some(flight.builder_state),
-                hawkeye_program: Some(flight.hawkeye_program),
+                flight_program: some(flight.flight_program),
+                flight_global_state: some(flight.flight_global_state),
+                builder_authority: some(flight.builder_authority),
+                builder_trader: some(flight.builder_trader),
+                builder_state: some(flight.builder_state),
+                hawkeye_program: some(flight.hawkeye_program),
             },
             ixs::GridRelayerClose {
-                args: GridRelayerCloseArgs { worst_price_ticks, reason },
+                args: GridRelayerCloseArgs {
+                    worst_price_ticks,
+                    reason,
+                },
             },
             true,
         )
     }
 
-    pub fn grid_relayer_close(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, worst_price_ticks: u64, reason: RelayerCloseReason) -> TxResult {
-        let ix = self.grid_relayer_close_ix(user, RELAYER, index, symbol, worst_price_ticks, reason);
+    /// `grid_relayer_close` through Flight, signed by [RELAYER].
+    pub fn grid_relayer_close(
+        &mut self,
+        user: &User,
+        index: impl Into<Slot> + Copy,
+        symbol: &str,
+        worst_price_ticks: u64,
+        reason: RelayerCloseReason,
+    ) -> TxResult {
+        let ix =
+            self.grid_relayer_close_ix(user, RELAYER, index, symbol, worst_price_ticks, reason, true);
         self.send(&[ix], RELAYER)
     }
 

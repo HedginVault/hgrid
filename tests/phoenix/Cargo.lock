@@ -1894,6 +1894,7 @@ name = "hgrid-phoenix-tests"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
+ "base64 0.22.1",
  "borsh",
  "bytemuck",
  "hgrid",

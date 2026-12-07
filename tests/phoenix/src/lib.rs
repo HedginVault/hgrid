@@ -517,6 +517,26 @@ pub fn logs(result: &Result<TransactionMetadata, FailedTransactionMetadata>) -> 
     }
 }
 
+/// The first event of type `T` emitted in the transaction (an Anchor `Program data:` log).
+pub fn event<T: anchor_lang::Event + anchor_lang::AnchorDeserialize>(
+    result: &Result<TransactionMetadata, FailedTransactionMetadata>,
+) -> Option<T> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let lines = match result {
+        Ok(meta) => &meta.logs,
+        Err(failed) => &failed.meta.logs,
+    };
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("Program data: "))
+        .filter_map(|data| STANDARD.decode(data).ok())
+        .find_map(|bytes| {
+            let body = bytes.strip_prefix(T::DISCRIMINATOR)?;
+            T::deserialize(&mut &body[..]).ok()
+        })
+}
+
 pub fn compute_units(result: &Result<TransactionMetadata, FailedTransactionMetadata>) -> u64 {
     match result {
         Ok(meta) => meta.compute_units_consumed,
