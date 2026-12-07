@@ -6,8 +6,9 @@ use anchor_lang::{
 };
 use ::hgrid::{
     accounts as acc, instruction as ixs, CancelArg, ConfigInitializeArgs, ConfigUpdateArgs, Grid,
-    GridClosePositionArgs, GridCreateArgs, GridMarginArgs, GridMode, GridSetStopsArgs, HaltReason,
-    MarginMode, PlaceOrder, ProtocolConfig, Side, UserAccount,
+    GridClosePositionArgs, GridCreateArgs, GridMarginArgs, GridMode, GridRelayerCloseArgs,
+    GridSetStopsArgs, HaltReason, MarginMode, PlaceOrder, ProtocolConfig, RelayerCloseReason, Side,
+    UserAccount,
 };
 use phoenix_cpi::{
     conditional_orders_address, trader_address, EMBER_PROGRAM_ID, EMBER_STATE, EMBER_VAULT,
@@ -795,6 +796,50 @@ impl HgridHarness {
 
     pub fn grid_arm_stops(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str) -> TxResult {
         let ix = self.grid_arm_stops_ix(user, RELAYER, index, symbol);
+        self.send(&[ix], RELAYER)
+    }
+
+    /// `grid_relayer_close` on `user`'s grid `index`, signed by `signer_seed`, with Flight's
+    /// accounts.
+    pub fn grid_relayer_close_ix(
+        &self,
+        user: &User,
+        signer_seed: &str,
+        index: impl Into<Slot> + Copy,
+        symbol: &str,
+        worst_price_ticks: u64,
+        reason: RelayerCloseReason,
+    ) -> Instruction {
+        let trader = user.trader(index);
+        let flight = self.flight_accounts();
+        self.hgrid_ix(
+            acc::GridRelayerClose {
+                relayer: self.signer(signer_seed),
+                config: config_address(),
+                user_account: user.account,
+                owner: user.key,
+                grid: self.grid_key(user, index, symbol),
+                cross_trader: user.cross,
+                trader,
+                conditional_orders: conditional_orders_address(&trader),
+                phoenix: self.phoenix_accounts(),
+                market: self.market_accounts(symbol),
+                flight_program: Some(flight.flight_program),
+                flight_global_state: Some(flight.flight_global_state),
+                builder_authority: Some(flight.builder_authority),
+                builder_trader: Some(flight.builder_trader),
+                builder_state: Some(flight.builder_state),
+                hawkeye_program: Some(flight.hawkeye_program),
+            },
+            ixs::GridRelayerClose {
+                args: GridRelayerCloseArgs { worst_price_ticks, reason },
+            },
+            true,
+        )
+    }
+
+    pub fn grid_relayer_close(&mut self, user: &User, index: impl Into<Slot> + Copy, symbol: &str, worst_price_ticks: u64, reason: RelayerCloseReason) -> TxResult {
+        let ix = self.grid_relayer_close_ix(user, RELAYER, index, symbol, worst_price_ticks, reason);
         self.send(&[ix], RELAYER)
     }
 

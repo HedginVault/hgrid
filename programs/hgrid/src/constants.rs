@@ -36,6 +36,9 @@ pub mod pause {
     pub const NEW_GRIDS: u8 = 1;
     /// Blocks `grid_place_orders`.
     pub const PLACE: u8 = 2;
+    /// Blocks `grid_relayer_close`, so the admin can stop relayer closes (say, a suspected leaked
+    /// relayer key) without stopping order placement.
+    pub const RELAYER_CLOSE: u8 = 4;
 }
 
 /// BPF upgradeable loader, owner of the program's ProgramData account.

@@ -24,8 +24,8 @@ pub struct ProtocolConfig {
     /// Admin proposed through `admin_propose`, becomes admin once it signs `admin_accept`.
     /// Default pubkey when none.
     pub pending_admin: Pubkey,
-    /// Wallets allowed to place, cancel and halt grids' orders and arm their stops. Default
-    /// pubkey is an empty slot.
+    /// Wallets allowed to place, cancel and halt grids' orders, arm their stops and close grids.
+    /// Default pubkey is an empty slot.
     pub relayers: [Pubkey; MAX_RELAYERS],
     /// Builder fee a new grid charges through Flight, denoted in basis points. Copied into the
     /// grid at creation, at most [MAX_FEE_BPS].

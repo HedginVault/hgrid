@@ -1,6 +1,7 @@
 //! hgrid: grid trading on Phoenix, each grid on its own isolated child account or on the user's
 //! cross account (one cross grid per market). A listed relayer places a grid's orders, at the
-//! grid's prices and size only; the owner alone moves funds and can always exit. See docs/accounts.md and docs/lifecycle.md.
+//! grid's prices and size only, and can close a grid at market; the owner alone moves funds and
+//! can always exit. See docs/accounts.md and docs/lifecycle.md.
 pub mod constants;
 pub mod error;
 pub mod events;
@@ -134,5 +135,13 @@ pub mod hgrid {
 
     pub fn grid_arm_stops<'info>(ctx: Context<'info, GridArmStops<'info>>) -> Result<()> {
         GridArmStops::handler(ctx)
+    }
+
+    /// Any status; blocked by `pause::RELAYER_CLOSE`.
+    pub fn grid_relayer_close<'info>(
+        ctx: Context<'info, GridRelayerClose<'info>>,
+        args: GridRelayerCloseArgs,
+    ) -> Result<()> {
+        GridRelayerClose::handler(ctx, args)
     }
 }

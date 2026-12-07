@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::state::{GridMode, HaltReason, MarginMode};
+use crate::state::{GridMode, HaltReason, MarginMode, RelayerCloseReason};
 
 #[event]
 pub struct ConfigUpdated {
@@ -103,5 +103,15 @@ pub struct PositionClosed {
 pub struct GridClosed {
     pub grid: Pubkey,
     pub child_index: u8,
+    pub swept_quote_lots: u64,
+}
+
+#[event]
+pub struct GridRelayerClosed {
+    pub grid: Pubkey,
+    pub reason: RelayerCloseReason,
+    /// Base lots the closing IOC sold (positive) or bought (negative); 0 when already flat.
+    pub base_lots: i64,
+    pub quote_lots: i64,
     pub swept_quote_lots: u64,
 }

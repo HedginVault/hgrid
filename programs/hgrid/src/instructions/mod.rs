@@ -36,6 +36,9 @@ pub use grid_halt::*;
 pub mod grid_place_orders;
 pub use grid_place_orders::*;
 
+pub mod grid_relayer_close;
+pub use grid_relayer_close::*;
+
 pub mod grid_set_stops;
 pub use grid_set_stops::*;
 
