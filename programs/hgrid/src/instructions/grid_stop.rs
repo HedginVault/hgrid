@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
-use phoenix_cpi::PhoenixCancelMode;
 
+use super::exit_steps::cancel_orders_and_stop;
 use crate::{
     error::HgridError, events::GridStopped, protocol::phoenix::*, user_seeds, utils::seeds::USER,
     Grid, UserAccount,
@@ -46,10 +46,9 @@ impl<'info> GridStop<'info> {
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(user_account.owner, user_account.bump)];
         let cpi = phoenix.cpi(&user_account.to_account_info(), trader, tail);
 
-        cpi.cancel_orders(&phoenix_market, &PhoenixCancelMode::All, signer_seeds)?;
-        cancel_stop(
+        cancel_orders_and_stop(
             &cpi,
-            &market.orderbook,
+            &phoenix_market,
             conditional_orders,
             grid.asset_id,
             signer_seeds,

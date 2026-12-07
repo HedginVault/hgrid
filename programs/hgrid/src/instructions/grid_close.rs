@@ -1,9 +1,9 @@
 use anchor_lang::prelude::*;
-use phoenix_cpi::{trader_position_entry, PhoenixCancelMode, Trader};
 
+use super::exit_steps::close_grid_flat;
 use crate::{
     error::HgridError, events::GridClosed, protocol::phoenix::*, user_seeds, utils::seeds::USER,
-    validate, Grid, UserAccount,
+    Grid, UserAccount,
 };
 
 /// Cancels the grid's orders and requires its market flat. Isolated: sweeps the child back to the
@@ -50,35 +50,16 @@ impl<'info> GridClose<'info> {
         let owner_key = user_account.owner;
         let user_bump = user_account.bump;
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(owner_key, user_bump)];
-        let trader = trader.to_account_info();
-        let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
+        let cpi = phoenix.cpi(&user_account.to_account_info(), trader, tail);
 
-        // cancel_all also settles pending maker fills into the position (S7); on a cross trader it
-        // only touches this market's orders, which are this grid's (one cross grid per market)
-        cpi.cancel_orders(&phoenix_market, &PhoenixCancelMode::All, signer_seeds)?;
-
-        validate!(
-            trader_position_entry(&trader, grid.asset_id)?.base_lots == 0,
-            HgridError::PositionNotFlat
+        let swept = close_grid_flat(
+            &cpi,
+            &phoenix_market,
+            cross_trader,
+            grid,
+            user_account,
+            signer_seeds,
         )?;
-
-        let mut swept = 0;
-
-        if grid.child().is_some() {
-            swept = Trader::load(&trader)?.quote_lot_collateral.max(0) as u64;
-            cpi.transfer_collateral_child_to_parent(
-                cross_trader,
-                &market.perp_asset_map,
-                signer_seeds,
-            )?;
-
-            validate!(
-                Trader::load(&trader)?.quote_lot_collateral == 0,
-                HgridError::ChildNotEmpty
-            )?;
-        }
-
-        user_account.close_grid(grid.child());
 
         emit!(GridClosed {
             grid: grid.key(),

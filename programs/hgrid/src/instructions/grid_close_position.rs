@@ -1,16 +1,14 @@
 use anchor_lang::prelude::*;
-use phoenix_cpi::{
-    trader_position_entry, OrderPacket, PhoenixSide, FLIGHT_GLOBAL_STATE, FLIGHT_PROGRAM_ID,
-    HAWKEYE_PROGRAM_ID,
-};
+use phoenix_cpi::{FLIGHT_GLOBAL_STATE, FLIGHT_PROGRAM_ID, HAWKEYE_PROGRAM_ID};
 
+use super::exit_steps::{close_position_ioc, flight_from_optional};
 use crate::{
     error::HgridError,
     events::PositionClosed,
-    protocol::{flight::*, phoenix::*},
+    protocol::phoenix::*,
     user_seeds,
     utils::seeds::{CONFIG, USER},
-    validate, Grid, ProtocolConfig, UserAccount,
+    Grid, ProtocolConfig, UserAccount,
 };
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
@@ -81,73 +79,34 @@ impl<'info> GridClosePosition<'info> {
         let global = phoenix.checked_global(tail)?;
         let phoenix_market = market.checked_for(&global, grid)?;
 
-        // all six Flight accounts or none
-        let flight = match (
-            flight_program,
-            flight_global_state,
-            builder_authority,
-            builder_trader,
-            builder_state,
-            hawkeye_program,
-        ) {
-            (None, None, None, None, None, None) => None,
-            (
-                Some(program),
-                Some(global_state),
-                Some(authority),
-                Some(trader),
-                Some(state),
-                Some(hawkeye),
-            ) => Some((
-                checked_flight(
-                    config,
-                    program.to_account_info(),
-                    global_state.to_account_info(),
-                    authority.to_account_info(),
-                    trader.to_account_info(),
-                    state.to_account_info(),
-                )?,
-                hawkeye.to_account_info(),
-            )),
-            _ => return err!(HgridError::InvalidFlightAccount),
-        };
+        let flight = flight_from_optional(
+            config,
+            flight_program.as_ref(),
+            flight_global_state.as_ref(),
+            builder_authority.as_ref(),
+            builder_trader.as_ref(),
+            builder_state.as_ref(),
+            hawkeye_program.as_ref(),
+        )?;
 
         let signer_seeds: &[&[&[u8]]] = &[user_seeds!(user_account.owner, user_account.bump)];
-        let trader = trader.to_account_info();
+        let cpi = phoenix.cpi(&user_account.to_account_info(), trader, tail);
 
-        let before = trader_position_entry(&trader, grid.asset_id)?;
-
-        validate!(before.base_lots != 0, HgridError::NoPosition)?;
-
-        let side = if before.base_lots > 0 {
-            PhoenixSide::Ask
-        } else {
-            PhoenixSide::Bid
-        };
-        let packet = OrderPacket::ioc(side, args.worst_price_ticks, args.lots, 0, true);
-        let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
-
-        match &flight {
-            Some((flight_accounts, hawkeye)) => flight_order(
-                &cpi,
-                &phoenix_market,
-                flight_accounts,
-                hawkeye,
-                &packet,
-                grid.fee_bps as u64,
-                signer_seeds,
-            )?,
-            None => {
-                cpi.place_order(&phoenix_market, &packet, signer_seeds)?;
-            }
-        }
-
-        let after = trader_position_entry(&trader, grid.asset_id)?;
+        let (base_lots, quote_lots) = close_position_ioc(
+            &cpi,
+            &phoenix_market,
+            flight,
+            grid.asset_id,
+            args.lots,
+            args.worst_price_ticks,
+            grid.fee_bps,
+            signer_seeds,
+        )?;
 
         emit!(PositionClosed {
             grid: grid.key(),
-            base_lots: before.base_lots - after.base_lots,
-            quote_lots: before.virtual_quote_lots - after.virtual_quote_lots,
+            base_lots,
+            quote_lots,
         });
 
         Ok(())
