@@ -118,7 +118,20 @@ Arguments:
    § Stops).
    Otherwise (Neutral, or an opening skipped at the edge) nothing is placed: Phoenix refuses a stop on a
    flat position (S9), and the relayer arms it later with `grid_arm_stops`.
-7. Emits `GridCreated`.
+7. **First orders (Isolated only).** The nearest level below `e` gets a bid and the nearest above gets an
+   ask (`grid_math::initial_orders`; one of them at the range's edge), each a plain limit at the
+   level price and the grid's size through Flight, with the band checked after each, as
+   `grid_place_orders` does. Why: a funded child with no position and no resting order is idle, and
+   Phoenix's crank moves an idle child's collateral back to its parent ("Transfer Collateral Child to
+   Parent"). On mainnet it did so 1 s after a create, before the relayer's first orders (Dec 10, SOXL
+   #4393: every order then failed with 0x5001, not enough margin). Placed in the create, the child is
+   never idle. The fee override is 0 (`INITIAL_ORDERS_FEE_BPS`), like the opening's: an order that
+   crosses fills inside the create, and its fee transfer would fail the create during the deposit
+   cooldown; this forgoes the builder fee on at most two orders' first fills. Skipped while `PLACE` is
+   paused. Cross grids skip it: the cross trader is the parent, nothing sweeps it. The relayer places
+   the other levels, and must not place these two again: two of a grid's orders on one level make a
+   fired stop's IOC abort on Phoenix's self-trade check.
+8. Emits `GridCreated`, then `OrdersPlaced` with the first orders' levels.
 
 The app runs the pilot's margin check before this, sizing an isolated grid's `amount` so the grid isn't
 liquidated inside its own range. The program doesn't repeat it: it would need the mark price and the

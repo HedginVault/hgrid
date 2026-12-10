@@ -79,10 +79,10 @@ fn two_users_three_grids() {
     assert_eq!(h.trader(&b.child(1)).position(h.asset_id(ETH)), -50);
     warp_all(&mut h, COOLDOWN_SLOTS + 1, 150.0, 3_500.0);
 
-    // the relayer lays the ladders
-    relay(&mut h, &a, 1, SOL, &[(0, Bid), (1, Bid), (2, Bid), (3, Bid), (4, Bid), (6, Ask), (7, Ask), (8, Ask), (9, Ask), (10, Ask)]);
-    relay(&mut h, &a, 2, SOL, &[(0, Bid), (1, Bid), (2, Bid), (3, Bid), (4, Bid), (6, Ask), (7, Ask), (8, Ask), (9, Ask), (10, Ask)]);
-    relay(&mut h, &b, 1, ETH, &[(0, Bid), (1, Bid), (2, Bid), (3, Bid), (4, Bid), (6, Ask), (7, Ask)]);
+    // the relayer lays the rest of the ladders: each create placed its bid 4 and ask 6
+    relay(&mut h, &a, 1, SOL, &[(0, Bid), (1, Bid), (2, Bid), (3, Bid), (7, Ask), (8, Ask), (9, Ask), (10, Ask)]);
+    relay(&mut h, &a, 2, SOL, &[(0, Bid), (1, Bid), (2, Bid), (3, Bid), (7, Ask), (8, Ask), (9, Ask), (10, Ask)]);
+    relay(&mut h, &b, 1, ETH, &[(0, Bid), (1, Bid), (2, Bid), (3, Bid), (7, Ask)]);
 
     // fills on A's grids produce counter orders
     let level4 = h.price_ticks(SOL, 149.9);

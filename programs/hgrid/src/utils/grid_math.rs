@@ -62,6 +62,22 @@ pub fn opening(mode: GridMode, levels: u16, start: u16, size: u64) -> Option<(Si
     (lots > 0).then_some((side, lots))
 }
 
+/// The orders `grid_create` places on an isolated grid, so its funded child never sits without
+/// a position or a resting order: Phoenix's crank moves an idle child's collateral back to its
+/// parent, and the relayer's orders then find nothing to back them (Dec 10, SOXL #4393: swept 1 s
+/// after the create). The nearest level below the start (a bid) and the nearest above (an ask),
+/// those that exist; the relayer places the rest.
+pub fn initial_orders(levels: u16, start: u16) -> Vec<(u16, Side)> {
+    let mut orders = Vec::with_capacity(2);
+    if start > 0 {
+        orders.push((start - 1, Side::Bid));
+    }
+    if start < levels {
+        orders.push((start + 1, Side::Ask));
+    }
+    orders
+}
+
 /// Whether an order of `size` on `side`, with the child at `position`, stays inside the band.
 pub fn band_allows(position: i64, side: Side, size: u64, max_long: u64, max_short: u64) -> bool {
     let (position, size) = (position as i128, size as i128);
@@ -167,6 +183,14 @@ mod tests {
     fn stop_execution_price_overflow_is_an_error() {
         let order = stop_order(GridMode::Short, 0, u64::MAX, 0, -1);
         assert_eq!(order.err(), Some(HgridError::MathOverflow));
+    }
+
+    #[test]
+    fn initial_orders_nearest_each_side() {
+        assert_eq!(initial_orders(10, 5), vec![(4, Side::Bid), (6, Side::Ask)]);
+        assert_eq!(initial_orders(10, 0), vec![(1, Side::Ask)]);
+        assert_eq!(initial_orders(10, 10), vec![(9, Side::Bid)]);
+        assert_eq!(initial_orders(2, 1), vec![(0, Side::Bid), (2, Side::Ask)]);
     }
 
     #[test]

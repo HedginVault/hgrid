@@ -152,7 +152,15 @@ fn crossing_order_fills_inside_band() {
 /// rests.
 #[test]
 fn band_exceeded_rejected() {
-    let (mut h, user) = grid_with(GridMode::Long, |_, args| args.start_level = 0);
+    // created while placement is paused: its first order (an ask one level up, below the market
+    // here) would otherwise fill and take the grid off the top of its band
+    let mut h = HgridHarness::with_config();
+    let user = h.new_user(10_000 * USDC);
+    let mut args = sol_args(&h, 1, GridMode::Long, MARGIN);
+    args.start_level = 0;
+    h.set_paused(pause::PLACE);
+    ok("create", &h.grid_create(&user, SOL, args));
+    h.set_paused(0);
     assert_eq!(position(&h, &user), 1_000);
     let before = h.book_orders(SOL);
     err(
@@ -190,10 +198,15 @@ fn halted_grid_place_rejected() {
 #[test]
 fn halt_cancels_all() {
     let (mut h, user) = grid(GridMode::Neutral);
-    let before = h.book_orders(SOL);
+    // the book without the grid: the create's first orders (bid 4, ask 6) taken out
+    let mut before = h.book_orders(SOL);
+    for order in [(true, price(&h, &user, 4), 100), (false, price(&h, &user, 6), 100)] {
+        let i = before.iter().position(|o| *o == order).expect("the create's first order rests");
+        before.remove(i);
+    }
     ok("ladder", &h.grid_place_orders(&user, 1, SOL, &[(0, Bid), (1, Bid), (9, Ask)]));
     ok("halt", &h.grid_halt(&user, 1, SOL, HaltReason::StopFired));
-    assert_eq!(h.book_orders(SOL), before);
+    assert_eq!(h.book_orders(SOL), before, "the create's orders went too");
     let grid = h.grid(&user.grid(1));
     assert_eq!(grid.status, GridStatus::Halted);
     assert_eq!(grid.halt_reason, HaltReason::StopFired);
@@ -211,7 +224,9 @@ fn arm_stops_after_first_fill() {
     h.past_cooldown();
     err("flat", &h.grid_arm_stops(&user, 1, SOL), "NoPosition");
 
-    ok("buys", &h.grid_place_orders(&user, 1, SOL, &[(4, Bid), (3, Bid)]));
+    // the create placed bid 4 and ask 6; placing level 4 again would leave two of the grid's
+    // bids there, and the fired stop's IOC would abort on the one it can't fill (self-trade)
+    ok("buys", &h.grid_place_orders(&user, 1, SOL, &[(3, Bid)]));
     ok("fill", &h.taker_ioc(SOL, PhoenixSide::Ask, 100, Some(price(&h, &user, 4))));
     // the place settles the maker fill; grid_arm_stops in the same transaction then sees it
     let place = h.grid_place_orders_ix(&user, RELAYER, 1, SOL, &[(5, Ask)]);

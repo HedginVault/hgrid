@@ -29,6 +29,10 @@ pub const STOP_SLIPPAGE_BPS: u64 = 1_000;
 /// The opening IOC goes through Flight without a fee: a just-funded child can't pay one during
 /// Phoenix's deposit cooldown (S2).
 pub const OPENING_FEE_BPS: u64 = 0;
+/// An isolated grid's first orders (`grid_create`) go through Flight without a fee too: one that
+/// crosses fills inside the create, and its fee transfer would fail the create during Phoenix's
+/// deposit cooldown (S2). Forgone: the builder fee on the first fill of at most two orders.
+pub const INITIAL_ORDERS_FEE_BPS: u64 = 0;
 
 /// Bits of `ProtocolConfig::paused`.
 pub mod pause {

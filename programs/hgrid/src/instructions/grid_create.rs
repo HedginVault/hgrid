@@ -7,10 +7,11 @@ use phoenix_cpi::{
 use crate::{
     constants::{
         pause, CHILD_MAX_POSITIONS, CONDITIONAL_ORDERS_CAPACITY, CROSS_CONDITIONAL_ORDERS_CAPACITY,
-        OPENING_FEE_BPS,
+        INITIAL_ORDERS_FEE_BPS, OPENING_FEE_BPS,
     },
     error::HgridError,
-    events::GridCreated,
+    events::{GridCreated, OrdersPlaced},
+    instructions::grid_place_orders::{place_grid_order, GridShape},
     protocol::{flight::*, phoenix::*},
     user_seeds,
     utils::{
@@ -64,7 +65,9 @@ pub struct GridCreateArgs {
 
 /// Isolated: registers the child on first use and funds it from the cross trader. Cross: trades on
 /// the cross trader itself, on a market where it holds no position or stop. Either way it opens
-/// a Long/Short position through Flight (no fee) and places the stop, in one instruction.
+/// a Long/Short position through Flight (no fee) and places the stop, in one instruction. An
+/// isolated grid also places its first orders (`grid_math::initial_orders`), so its funded child is
+/// never idle for Phoenix's crank to sweep.
 #[derive(Accounts)]
 #[instruction(args: GridCreateArgs)]
 pub struct GridCreate<'info> {
@@ -313,10 +316,44 @@ impl<'info> GridCreate<'info> {
             signer_seeds,
         )?;
 
-        // 5. store
+        // 5. an isolated grid's first orders, through Flight like the relayer's but without a fee
+        // (INITIAL_ORDERS_FEE_BPS): a funded child with neither a position nor a resting order is
+        // swept back to its parent by Phoenix's crank before the relayer's orders arrive (Dec 10,
+        // SOXL #4393). Skipped while placement is paused, as the relayer's are.
         let (max_long_lots, max_short_lots) =
             grid_math::band(args.mode, args.levels, args.start_level, args.size_lots);
         let fee_bps = config.fee_bps;
+        let mut placed: Vec<u16> = Vec::new();
+
+        if child.is_some() && !config.is_paused(pause::PLACE) {
+            let shape = GridShape {
+                lower_ticks: args.lower_ticks,
+                step_ticks: args.step_ticks,
+                levels: args.levels,
+                size_lots: args.size_lots,
+                asset_id,
+                max_long_lots,
+                max_short_lots,
+                fee_bps: INITIAL_ORDERS_FEE_BPS,
+            };
+
+            for (level, side) in grid_math::initial_orders(args.levels, args.start_level) {
+                place_grid_order(
+                    &trader_cpi,
+                    &phoenix_market,
+                    &flight_accounts,
+                    &flight.hawkeye_program,
+                    &trader,
+                    &shape,
+                    level,
+                    side,
+                    signer_seeds,
+                )?;
+                placed.push(level);
+            }
+        }
+
+        // 6. store
         let orderbook = market.orderbook.key();
         let margin_mode = args.margin.margin_mode();
         let child_index = child.unwrap_or(0);
@@ -363,6 +400,13 @@ impl<'info> GridCreate<'info> {
             open_quote_lots,
             stops_armed,
         });
+
+        if !placed.is_empty() {
+            emit!(OrdersPlaced {
+                grid: grid.key(),
+                levels: placed,
+            });
+        }
 
         Ok(())
     }

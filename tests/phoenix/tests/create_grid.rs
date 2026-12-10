@@ -1,5 +1,5 @@
 //! Task 8: grid_create with isolated child, opening and stops.
-use hgrid::{constants::pause, grid_math, GridMode, GridStatus};
+use hgrid::{constants::pause, events::OrdersPlaced, grid_math, GridMode, GridStatus};
 use hgrid_phoenix_tests::*;
 
 const MARGIN: u64 = 3_000 * USDC;
@@ -107,7 +107,10 @@ fn long_at_top_creates_without_opening() {
     args.stop_loss_ticks = h.price_ticks(SOL, 140.0);
     let result = h.grid_create(&user, SOL, args);
     ok("create", &result);
-    assert!(!has_log(&result, "Phoenix Flight: Proxy"), "no opening order");
+    // no opening; its first order, a bid one level down, crosses the ask and fills inside the
+    // create at fee 0, so the deposit cooldown can't fail it (INITIAL_ORDERS_FEE_BPS)
+    assert_eq!(event::<OrdersPlaced>(&result).map(|e| e.levels), Some(vec![9]));
+    assert!(!has_log(&result, "collected fee"), "fee-0 first orders");
     let grid = h.grid(&user.grid(1));
     assert_eq!(grid.open_base_lots, 0);
     assert_eq!((grid.max_long_lots, grid.max_short_lots), (1_000, 0));
@@ -116,7 +119,9 @@ fn long_at_top_creates_without_opening() {
 
     let mut args = sol_args(&h, 2, GridMode::Short, MARGIN);
     args.start_level = 0;
-    ok("short at bottom", &h.grid_create(&user, SOL, args));
+    let result = h.grid_create(&user, SOL, args);
+    ok("short at bottom", &result);
+    assert_eq!(event::<OrdersPlaced>(&result).map(|e| e.levels), Some(vec![1]));
     assert_eq!(h.grid(&user.grid(2)).open_base_lots, 0);
 }
 
@@ -195,4 +200,85 @@ fn inverted_stops_rejected() {
     args.stop_loss_ticks = h.price_ticks(SOL, 160.0);
     args.take_profit_ticks = h.price_ticks(SOL, 140.0);
     err("inverted", &h.grid_create(&user, SOL, args), "InvalidGridParams");
+}
+
+/// The book's orders that `after` has and `before` hasn't (one of each).
+fn added(before: &[(bool, u64, u64)], after: &[(bool, u64, u64)]) -> Vec<(bool, u64, u64)> {
+    let mut left = before.to_vec();
+    after
+        .iter()
+        .filter(|order| match left.iter().position(|o| o == *order) {
+            Some(i) => {
+                left.remove(i);
+                false
+            }
+            None => true,
+        })
+        .copied()
+        .collect()
+}
+
+/// Dec 10, SOXL #4393: a funded child with no position and no order is swept back to its parent
+/// by Phoenix's crank before the relayer's orders arrive. An isolated grid's create places the
+/// nearest bid and ask itself, at fee 0, so the child is never idle.
+#[test]
+fn isolated_create_places_its_first_orders() {
+    let (mut h, user) = setup();
+    let before = h.book_orders(SOL);
+    let result = h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
+    ok("create", &result);
+    println!("grid_create (new child, neutral, first orders) cu={}", compute_units(&result));
+    assert_eq!(event::<OrdersPlaced>(&result).map(|e| e.levels), Some(vec![4, 6]));
+    assert_eq!(
+        added(&before, &h.book_orders(SOL)),
+        vec![(false, h.price_ticks(SOL, 151.0), 100), (true, h.price_ticks(SOL, 149.0), 100)]
+            .into_iter()
+            .fold(Vec::new(), |mut v, o| {
+                v.push(o);
+                v.sort();
+                v
+            })
+    );
+    assert!(!has_log(&result, "collected fee"), "fee-0 first orders");
+    assert_eq!(h.trader(&user.child(1)).position(h.asset_id(SOL)), 0, "both rest");
+}
+
+/// With placement paused the create places nothing, as the relayer can't either.
+#[test]
+fn create_while_placement_paused_places_nothing() {
+    let (mut h, user) = setup();
+    h.set_paused(pause::PLACE);
+    let before = h.book_orders(SOL);
+    let result = h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN));
+    ok("create", &result);
+    assert!(event::<OrdersPlaced>(&result).is_none());
+    assert_eq!(h.book_orders(SOL), before);
+}
+
+/// A cross grid trades on the parent itself: nothing to sweep, so its create places no orders.
+#[test]
+fn cross_create_places_no_orders() {
+    let (mut h, user) = setup();
+    let before = h.book_orders(SOL);
+    let result = h.grid_create(&user, SOL, cross_args(&h, SOL, GridMode::Neutral, 150.0, 1.0, 100));
+    ok("create", &result);
+    assert!(event::<OrdersPlaced>(&result).is_none());
+    assert_eq!(h.book_orders(SOL), before);
+}
+
+/// The relayer then places the rest of the levels next to them: one order per level.
+#[test]
+fn relayer_places_the_rest_after_create() {
+    use hgrid::Side::*;
+    let (mut h, user) = setup();
+    let before = h.book_orders(SOL);
+    ok("create", &h.grid_create(&user, SOL, sol_args(&h, 1, GridMode::Neutral, MARGIN)));
+    let rest = [(0, Bid), (1, Bid), (2, Bid), (3, Bid), (7, Ask), (8, Ask), (9, Ask), (10, Ask)];
+    ok("place", &h.grid_place_orders(&user, 1, SOL, &rest));
+    let mut want: Vec<_> = (0..=10u16)
+        .filter(|level| *level != 5)
+        .map(|level| (level < 5, h.price_ticks(SOL, 145.0 + level as f64), 100))
+        .collect();
+    want.sort();
+    assert_eq!(added(&before, &h.book_orders(SOL)), want);
 }

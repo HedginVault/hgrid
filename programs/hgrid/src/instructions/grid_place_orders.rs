@@ -1,5 +1,5 @@
 use anchor_lang::prelude::*;
-use phoenix_cpi::{trader_position, OrderPacket};
+use phoenix_cpi::{flight::FlightAccounts, trader_position, OrderPacket, PhoenixCpi, PhoenixMarket};
 
 use crate::{
     constants::{pause, MAX_ORDERS_PER_CALL},
@@ -66,41 +66,19 @@ impl<'info> GridPlaceOrders<'info> {
         let trader = trader.to_account_info();
         let cpi = phoenix.cpi(&user_account.to_account_info(), &trader, tail);
 
-        for order in &orders {
-            let price = grid_math::level_price(
-                grid.lower_ticks,
-                grid.step_ticks,
-                grid.levels,
-                order.level,
-            )?;
-            let packet = OrderPacket::limit(
-                order.side.into(),
-                price,
-                grid.size_lots,
-                order.level as u128,
-            );
+        let shape = GridShape::of(grid);
 
-            flight_order(
+        for order in &orders {
+            place_grid_order(
                 &cpi,
                 &phoenix_market,
                 &flight_accounts,
                 &flight.hawkeye_program,
-                &packet,
-                grid.fee_bps as u64,
+                &trader,
+                &shape,
+                order.level,
+                order.side,
                 signer_seeds,
-            )?;
-
-            let position = trader_position(&trader, grid.asset_id)?;
-
-            validate!(
-                grid_math::band_allows(
-                    position,
-                    order.side,
-                    grid.size_lots,
-                    grid.max_long_lots,
-                    grid.max_short_lots
-                ),
-                HgridError::PositionBandExceeded
             )?;
         }
 
@@ -111,4 +89,76 @@ impl<'info> GridPlaceOrders<'info> {
 
         Ok(())
     }
+}
+
+/// What placing a grid order needs of its grid: the level prices, the size, the band on its
+/// trader's position and the fee. Built from the stored Grid, or in `grid_create` before it is.
+pub struct GridShape {
+    pub lower_ticks: u64,
+    pub step_ticks: u64,
+    pub levels: u16,
+    pub size_lots: u64,
+    pub asset_id: u32,
+    pub max_long_lots: u64,
+    pub max_short_lots: u64,
+    pub fee_bps: u64,
+}
+
+impl GridShape {
+    pub fn of(grid: &Grid) -> Self {
+        Self {
+            lower_ticks: grid.lower_ticks,
+            step_ticks: grid.step_ticks,
+            levels: grid.levels,
+            size_lots: grid.size_lots,
+            asset_id: grid.asset_id,
+            max_long_lots: grid.max_long_lots,
+            max_short_lots: grid.max_short_lots,
+            fee_bps: grid.fee_bps as u64,
+        }
+    }
+}
+
+/// One grid order: a limit on `level` at the grid's size through Flight at the grid's fee (a
+/// plain limit, so Phoenix bills the builder fee on its resting fills), then the band checked on
+/// the position read after it, which settles earlier maker fills (S7).
+#[allow(clippy::too_many_arguments)]
+pub fn place_grid_order<'info>(
+    cpi: &PhoenixCpi<'_, 'info>,
+    market: &PhoenixMarket<'info>,
+    flight_accounts: &FlightAccounts<'info>,
+    hawkeye_program: &AccountInfo<'info>,
+    trader: &AccountInfo<'info>,
+    shape: &GridShape,
+    level: u16,
+    side: Side,
+    signer_seeds: &[&[&[u8]]],
+) -> Result<()> {
+    let price = grid_math::level_price(shape.lower_ticks, shape.step_ticks, shape.levels, level)?;
+    let packet = OrderPacket::limit(side.into(), price, shape.size_lots, level as u128);
+
+    flight_order(
+        cpi,
+        market,
+        flight_accounts,
+        hawkeye_program,
+        &packet,
+        shape.fee_bps,
+        signer_seeds,
+    )?;
+
+    let position = trader_position(trader, shape.asset_id)?;
+
+    validate!(
+        grid_math::band_allows(
+            position,
+            side,
+            shape.size_lots,
+            shape.max_long_lots,
+            shape.max_short_lots
+        ),
+        HgridError::PositionBandExceeded
+    )?;
+
+    Ok(())
 }
