@@ -15,7 +15,7 @@ wallet = "~/.config/solana/id.json"
 
 [scripts]
 test = "cargo test"
-# QA handlers, see README "QA handlers"
+# QA handlers, see docs/qa.md
 config-initialize = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/config_initialize.ts"
 config-update = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/config_update.ts"
 admin-propose = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/handler/admin_propose.ts"

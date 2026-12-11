@@ -388,4 +388,4 @@ Errors of the shared CPI layer (`PhoenixCpiError`) start at 7000.
 
 Phase 1 checked the design against the mainnet binaries; the findings and what stays open (mainnet
 maker-fee amounts, onboarding of a PDA trader) are in [spikes.md](spikes.md) and the spec's
-[Open items](superpowers/specs/2026-12-03-hgrid-program-design.md#open-items).
+[Open items](design.md#open-items).

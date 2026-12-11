@@ -1,12 +1,12 @@
 # hgrid: the grid trading program
 
 Date: 2026-12-03
-Status: design, approved in conversation; revised after the Phase 1 spikes ([docs/spikes.md](../../spikes.md)); program built in Phase 2.
+Status: design, approved in conversation; revised after the Phase 1 spikes ([spikes.md](spikes.md)); program built in Phase 2.
 
 How the program works is in two reference docs, which are part of this design:
 
-- [docs/accounts.md](../../accounts.md): the accounts, their fields, seeds and who may change what.
-- [docs/lifecycle.md](../../lifecycle.md): every instruction, its checks and CPIs, the fee path, and the
+- [accounts.md](accounts.md): the accounts, their fields, seeds and who may change what.
+- [lifecycle.md](lifecycle.md): every instruction, its checks and CPIs, the fee path, and the
   flows from setup to exit.
 
 This record keeps what they don't: why, what was weighed, and what must be verified first.
@@ -131,7 +131,7 @@ can't be half-built. This is the pilot's rule ("market order first, then the lim
 
 ## To verify first
 
-All nine were run in Phase 1; results in [docs/spikes.md](../../spikes.md). The S1 gate is resolved
+All nine were run in Phase 1; results in [spikes.md](spikes.md). The S1 gate is resolved
 (D kept). What stays open is listed under **Open items** below.
 
 

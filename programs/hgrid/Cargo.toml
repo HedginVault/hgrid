@@ -1,7 +1,7 @@
 [package]
 name = "hgrid"
 version = "0.1.0"
-description = "Created with Anchor"
+description = "Grid trading on Phoenix Perpetuals"
 edition.workspace = true
 rust-version.workspace = true
 

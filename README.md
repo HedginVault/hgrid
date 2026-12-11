@@ -4,102 +4,137 @@
 
 # hgrid
 
-**Grid trading on Phoenix Perpetuals, run by a relayer that can only place the grid's own orders, or close the grid at market.**
+**Non-custodial grid trading on Phoenix Perpetuals.**
+
+[![Solana mainnet](https://img.shields.io/badge/Solana-mainnet-9945FF?logo=solana&logoColor=white)](https://solscan.io/account/HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC)
+[![Anchor 1.2](https://img.shields.io/badge/Anchor-1.2-blue)](https://www.anchor-lang.com/)
+[![Rust 1.89](https://img.shields.io/badge/Rust-1.89-orange?logo=rust&logoColor=white)](rust-toolchain.toml)
+
+[Accounts](docs/accounts.md) · [Instructions and flows](docs/lifecycle.md) · [Design](docs/design.md) · [Solscan](https://solscan.io/account/HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC)
 
 </div>
 
 ---
 
-Anchor program for grid trading on Phoenix Perpetuals, each grid on an isolated child account or on
-the user's cross account (one cross grid per market). A listed relayer places a grid's orders (the grid's prices and size only) and can close
-a grid at market (`grid_relayer_close`, for the owner's P&L targets); the owner alone moves funds and can always exit; the protocol fee is a
-Phoenix Flight builder fee.
+hgrid is an Anchor program that runs grid strategies on [Phoenix](https://phoenix.trade) perpetual
+markets. A user deposits USDC, picks a price range, a step and an order size, and a relayer keeps the
+grid's buy and sell orders on the book as they fill.
 
-**Security note:** a relayer key can close **any** grid, at whatever `worst_price_ticks` it chooses. The close is reduce-only
-and the money stays in the user's cross account, but a leaked key could realize losses at a bad price. The admin blocks it
-alone with `pause::RELAYER_CLOSE` (order placement keeps running); see [lifecycle.md § What a stolen relayer key can still
-do](docs/lifecycle.md#what-a-stolen-relayer-key-can-still-do).
+- **The owner keeps custody.** A PDA derived from the owner's wallet is the authority of their Phoenix
+  accounts. Only the owner deposits, withdraws and sets a grid's parameters.
+- **The relayer is constrained.** It passes a level index and a side, never a price or a size. The program
+  computes both from the grid and checks the resulting position against the grid's band. The relayer can
+  also close a grid at market, reduce-only, for the owner's P&L targets.
+- **The owner can always exit.** Stopping a grid, closing its position and withdrawing need neither the
+  relayer nor the admin, and are never blocked by a pause.
+- **Fees are charged on filled volume only**, as a [Phoenix Flight](https://docs.phoenix.trade) builder
+  fee of at most 10 bps. The program keeps no fee accounting.
 
-- Design: [docs/superpowers/specs/2026-12-03-hgrid-program-design.md](docs/superpowers/specs/2026-12-03-hgrid-program-design.md)
-- Accounts: [docs/accounts.md](docs/accounts.md) · Instructions and flows: [docs/lifecycle.md](docs/lifecycle.md)
-- Phoenix/Flight findings and mainnet evidence: [docs/spikes.md](docs/spikes.md)
+| | |
+|---|---|
+| Program ID | [`HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC`](https://solscan.io/account/HgrdMpm6AmB7PXhtdh8KJHhTBdn3M9iFqTvEsZkaWZmC) |
+| Network | Solana mainnet |
+| Framework | Anchor 1.2 |
 
-## Layout
+## How it works
 
-- `programs/hgrid`: the program, laid out like the Hedgin vault: `lib.rs` (dispatch by role),
-  `instructions/` (one file per instruction, `<thing>_<action>`), `state/`, `protocol/` (Phoenix and
-  Flight account groups and CPI helpers), `utils/` (seeds, `validate!`, token helpers, grid math, heap)
-- `crates/phoenix-cpi`: Phoenix, Flight, Ember and Hawkeye CPIs for Anchor 1.2
-- `tests/handler`, `utils`: per-instruction QA scripts (TypeScript, see [QA handlers](#qa-handlers))
-- `tests/phoenix`: LiteSVM integration tests against the mainnet Phoenix, Ember, Hawkeye and Flight
-  binaries (detached crate, Rust ≥ 1.93)
+```mermaid
+flowchart LR
+    O([Owner]) -->|"funds, create, stop, exit"| H
+    R([Relayer]) -->|"place and cancel grid orders, close at market"| H
+    A([Admin]) -->|"fee, relayers, pause"| H
+    H[hgrid]
+    H -->|"orders, with the builder fee"| F[Phoenix Flight]
+    F --> P[Phoenix Perpetuals]
+    H -->|"collateral, cancels, stops"| P
+    subgraph T["Phoenix trader accounts of the user's PDA"]
+        C["Cross account: deposits, withdrawals, cross grids"]
+        I["Isolated children 1..100: one grid each"]
+    end
+    P --- T
+```
+
+Each grid trades on one of two kinds of Phoenix trader account, chosen at creation:
+
+| | Isolated grid | Cross grid |
+|---|---|---|
+| Trades on | its own child account, funded from the cross account | the user's cross account |
+| Loss contained to | the grid's margin | the cross balance |
+| Grids per market | any number | one |
+
+A grid is **Neutral**, **Long** or **Short**. Long and Short grids open their starting position inside
+`grid_create`, all or nothing, so a grid is never half-built. Optional stop-loss and take-profit prices
+are stored on the grid and placed as Phoenix conditional orders.
+
+## Roles
+
+| Role | Key | Can | Cannot |
+|---|---|---|---|
+| **Owner** | the user's wallet | deposit and withdraw, create grids, add margin, set stops, stop and close grids | |
+| **Relayer** | up to 4 keys listed in the config | place a grid's orders at the grid's prices and size, cancel them, halt a grid, arm its stored stops, close a grid at market | move funds out of the user's Phoenix accounts, choose a price or a size, change a grid or its fee |
+| **Admin** | the config's admin key, meant to be a multisig | set the fee for new grids (at most 10 bps), rotate relayers, pause new grids, order placement or relayer closes | touch user funds, block an owner's exit |
+
+## Instructions
+
+| Signer | Instruction | Does |
+|---|---|---|
+| Owner | `user_initialize` | Creates the UserAccount and registers its Phoenix cross account |
+| Owner | `user_deposit`, `user_withdraw`, `user_claim_withdrawal` | Moves USDC between the wallet and the cross account |
+| Owner | `grid_create` | Creates a grid, funds its child (isolated), opens the starting position and places the stops |
+| Owner | `grid_add_margin`, `grid_set_stops` | Tops up an isolated grid; sets the stop-loss and take-profit prices |
+| Owner | `grid_stop`, `grid_close_position`, `grid_close` | The exit: cancel everything, flatten the position, sweep the margin back and close the grid |
+| Owner | `user_close` | Closes an empty UserAccount |
+| Relayer | `grid_place_orders`, `grid_cancel_orders` | Places limit orders on the grid's levels (12 per call at most) and cancels them |
+| Relayer | `grid_halt`, `grid_arm_stops` | Halts a grid after a stop or liquidation; arms the grid's stored stops |
+| Relayer | `grid_relayer_close` | Closes the whole position at market and closes the grid |
+| Admin | `config_initialize`, `config_update` | Creates and updates the protocol config |
+| Admin | `admin_propose`, `admin_accept` | Two-step admin transfer |
+
+Checks, CPIs and sequence diagrams for each one are in [docs/lifecycle.md](docs/lifecycle.md).
+
+## Documentation
+
+| Document | Covers |
+|---|---|
+| [docs/accounts.md](docs/accounts.md) | Accounts, seeds, fields, rent, margin modes, who can change what |
+| [docs/lifecycle.md](docs/lifecycle.md) | Every instruction with its checks and CPIs, fees, flows from setup to exit, errors |
+| [docs/design.md](docs/design.md) | Goals, non-goals and the decisions behind the design |
+| [docs/spikes.md](docs/spikes.md) | Phoenix and Flight behaviour measured against the mainnet binaries |
+| [docs/qa.md](docs/qa.md) | Per-instruction scripts for mainnet or a Surfpool fork |
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `programs/hgrid` | The program: `instructions/` (one file per instruction), `state/`, `protocol/` (Phoenix and Flight account groups and CPI helpers), `utils/` |
+| `crates/phoenix-cpi` | Phoenix, Flight, Ember and Hawkeye CPIs for Anchor 1.2 |
+| `tests/phoenix` | LiteSVM integration tests against the mainnet Phoenix, Ember, Hawkeye and Flight binaries |
+| `tests/handler`, `utils` | TypeScript QA scripts, one per instruction ([docs/qa.md](docs/qa.md)) |
 
 ## Build and test
+
+Requires Rust 1.89 (pinned in `rust-toolchain.toml`), Anchor CLI 1.2, Solana CLI 3.1, and Node.js with
+Yarn for the QA scripts. The integration tests are a detached crate that needs Rust 1.93 or newer.
 
 ```sh
 anchor build                                   # target/deploy/hgrid.so
 cargo test -p hgrid -p phoenix-cpi             # unit tests
-cd tests/phoenix && PHOENIX_MAINNET_BPF_PROGRAMS=1 cargo test
+cd tests/phoenix && PHOENIX_MAINNET_BPF_PROGRAMS=1 cargo test   # integration tests
 ```
 
-The first integration run fetches and caches the mainnet binaries under `tests/phoenix/target/deploy/.cache`.
-Environment:
+The first integration run fetches the mainnet binaries and caches them under
+`tests/phoenix/target/deploy/.cache`.
 
-- `PHOENIX_MAINNET_BPF_PROGRAMS=1`: required, loads the mainnet binaries.
-- `PHOENIX_MAINNET_RPC_URL`: RPC to fetch them from (default: the public mainnet RPC).
-- `PHOENIX_MAINNET_BPF_PROGRAM_CACHE_DIR`: overrides the cache directory.
+| Variable | Effect |
+|---|---|
+| `PHOENIX_MAINNET_BPF_PROGRAMS=1` | Required. Loads the mainnet binaries. |
+| `PHOENIX_MAINNET_RPC_URL` | RPC to fetch them from (default: the public mainnet RPC). |
+| `PHOENIX_MAINNET_BPF_PROGRAM_CACHE_DIR` | Overrides the cache directory. |
 
-## QA handlers
+## Operations
 
-`tests/handler/` has one script per instruction for testing against a live cluster where hgrid is
-deployed (mainnet, or a Surfpool mainnet fork). Each script builds one transaction, simulates it and
-prints the logs and compute units. It only sends when `SEND=true`.
-
-1. `yarn install`, and `anchor build` so `target/idl` and `target/types` are current.
-2. Set the wallet under `[provider]` in `Anchor.toml` and pick the cluster per run with
-   `--provider.cluster <url>` (Anchor.toml stays on `localnet`).
-3. Fill in `tests/handler/params.ts`: market `SYMBOL`, `CHILD_INDEX` (1..=100 for an isolated grid,
-   0 for the cross grid on `SYMBOL`), `FLIGHT_BUILDER_AUTHORITY`
-   (required by config-initialize), grid prices in USD and sizes in base units (converted to ticks
-   and lots with the market's Phoenix parameters), amounts in USDC. `PLACE_ORDERS` is a list of
-   `{ level, side }`; empty places bids below the start level and asks above it (12 at most).
-4. Run a handler by kebab-case name:
-
-```sh
-anchor run status --provider.cluster <url>                     # read-only
-anchor run grid-create --provider.cluster <url>                # simulate only
-SEND=true anchor run grid-create --provider.cluster <url>      # simulate and send
-CLOSE_DIRECT=true anchor run grid-close-position --provider.cluster <url>  # skip Flight
-RELAYER_CLOSE_REASON=takeProfit anchor run grid-relayer-close --provider.cluster <url>  # worst price: CLOSE_POSITION.worstUsd
-```
-
-Full flow: `config-initialize` → `user-initialize` → `phoenix-onboard` → `user-deposit` → `grid-create` →
-`grid-place-orders` → (`grid-set-stops`, `grid-arm-stops`, `grid-add-margin`, `grid-cancel-orders`, `grid-halt`) →
-`grid-stop` → `grid-close-position` → `grid-close` → `user-withdraw` (→ `user-claim-withdrawal` if queued) →
-`user-close`. Relayer handlers (`grid-place-orders`, `grid-cancel-orders`, `grid-halt`, `grid-arm-stops`, `grid-relayer-close`) need the
-wallet in `config.relayers`; set `OWNER` to act on another wallet's UserAccount.
-
-Actions that aren't program instructions:
-
-- `phoenix-onboard`: onboards the UserAccount's cross trader through Phoenix's builder API
-  (mainnet; PDA traders need it after `user-initialize`, children inherit through `sync_parent_to_child`).
-- `builder-claim-fees`: accepts the Phoenix escrow requests that pay maker-fill builder fees,
-  signed by the builder authority.
-- `status`: config, UserAccount, grids, children and resting orders (orders from Phoenix's indexer,
-  so mainnet only).
-- `fork-enable-trader`: **fork only**, writes the onboarded flags into the cross and child traders
-  with Surfpool's `surfnet_setAccount` in place of `phoenix-onboard`.
-
-On a Surfpool fork (`surfpool start --rpc-url <mainnet rpc> --no-tui`), deploy
-`target/deploy/hgrid.so` at the program id with your wallet as upgrade authority, fund the wallet's
-USDC with `surfnet_setTokenAccount`, then run the flow above with `fork-enable-trader` instead of
-`phoenix-onboard`. Phoenix, Flight and Hawkeye are SBPF v3 programs on mainnet: Surfpool 1.0.1
-can't load them ("invalid account data"), so use a Surfpool release that executes SBPF v3. Solana
-CLI 3.1 also refuses to deploy a v3 `hgrid.so`; build a copy with
-`cargo build-sbf --manifest-path programs/hgrid/Cargo.toml --arch v1 --sbf-out-dir <dir>` for the fork.
-
-## Operations (off-program)
+These run outside the program:
 
 - The builder authority claims pending maker-fill fees (Phoenix `AcceptEscrowRequest`).
 - `MAX_FEE_BPS` (10) must stay at or below Flight's global fee cap.
-- Relayer `grid_place_orders` calls of more than about five orders add `RequestHeapFrame(262144)`.
+- A `grid_place_orders` call of more than about five orders must carry `RequestHeapFrame(262144)`.

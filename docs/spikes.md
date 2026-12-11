@@ -1,7 +1,7 @@
 # Phase 1 spikes: findings
 
-Date: 2026-12-03. Plan: [superpowers/plans/2026-12-03-hgrid-program.md](superpowers/plans/2026-12-03-hgrid-program.md),
-Phase 1 (Tasks 1–5). Spec: [superpowers/specs/2026-12-03-hgrid-program-design.md](superpowers/specs/2026-12-03-hgrid-program-design.md#to-verify-first).
+Date: 2026-12-03. Plan: [implementation-plan.md](implementation-plan.md),
+Phase 1 (Tasks 1–5). Spec: [design.md](design.md#to-verify-first).
 
 ## How they were run
 
